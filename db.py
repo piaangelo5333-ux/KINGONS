@@ -10,6 +10,8 @@ DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
 SQLITE_PATH = os.getenv("SAB_MM2_DB", "hub.db")
 IS_POSTGRES = DATABASE_URL.startswith("postgres://") or DATABASE_URL.startswith("postgresql://")
 
+_SCHEMA_READY = False
+
 
 def _sql(query: str) -> str:
     return query.replace("?", "%s") if IS_POSTGRES else query
@@ -41,13 +43,14 @@ def get_conn() -> Iterator[Any]:
 
 
 def fetch_all(query: str, params: tuple = ()) -> List[Dict[str, Any]]:
+    init_schema()
     with get_conn() as conn:
         cur = conn.execute(_sql(query), params)
-        rows = cur.fetchall()
-        return [dict(r) for r in rows]
+        return [dict(r) for r in cur.fetchall()]
 
 
 def fetch_one(query: str, params: tuple = ()) -> Optional[Dict[str, Any]]:
+    init_schema()
     with get_conn() as conn:
         cur = conn.execute(_sql(query), params)
         row = cur.fetchone()
@@ -55,11 +58,16 @@ def fetch_one(query: str, params: tuple = ()) -> Optional[Dict[str, Any]]:
 
 
 def execute(query: str, params: tuple = ()) -> None:
+    init_schema()
     with get_conn() as conn:
         conn.execute(_sql(query), params)
 
 
-def init_schema() -> None:
+def init_schema(force: bool = False) -> None:
+    global _SCHEMA_READY
+    if _SCHEMA_READY and not force:
+        return
+
     serial_pk = "SERIAL PRIMARY KEY" if IS_POSTGRES else "INTEGER PRIMARY KEY AUTOINCREMENT"
     statements = [
         """
@@ -148,3 +156,4 @@ def init_schema() -> None:
     with get_conn() as conn:
         for stmt in statements:
             conn.execute(stmt)
+    _SCHEMA_READY = True
