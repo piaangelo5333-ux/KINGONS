@@ -1,0 +1,29 @@
+{
+  "prefix": "!",
+  "roles": {
+    "verified": "✓ │ Verified Trader",
+    "sab": "※ │ SAB Trader",
+    "mm2": "† │ MM2 Trader",
+    "gw_ping": "◈ │ Giveaway Ping",
+    "booster": "✧ │ VIP / Booster",
+    "trusted": "◆ │ Trusted Trader"
+  },
+  "channels": {
+    "sab_trading": "⇄│sab-trading",
+    "mm2_trading": "⇄│mm2-trading",
+    "trade_proofs": "⇄│trade-proofs",
+    "mod_logs": "×│mod-logs",
+    "announcements": "»│announcements",
+    "welcome": "»│welcome"
+  },
+  "trade_cooldown_sec": 300,
+  "trade_expiry_hours": 36,
+  "trusted_vouch_threshold": 10,
+  "min_account_age_days": 3,
+  "blocked_domains": [
+    "roblox.com.py",
+    "rbx-free.com",
+    "discord-gift.ru",
+    "trade-roblox.link"
+  ]
+}
