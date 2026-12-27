@@ -3,108 +3,249 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>◈ SAB × MM2 Hub</title>
+  <title>◈ SAB × MM2 Hub V3</title>
   <style>
     :root {
-      --bg: #0b0a10; --panel: #14121d; --border: #2c263d;
-      --text: #f3effa; --muted: #9d94b3; --sab: #9b5cff; --mm2: #ff3b5c; --gold: #f5b942;
+      --bg: #07060c;
+      --panel: rgba(20, 17, 32, 0.9);
+      --card: rgba(14, 12, 23, 0.95);
+      --border: rgba(155, 92, 255, 0.24);
+      --text: #f7f4ff;
+      --muted: #9e95b8;
+      --sab: #9b5cff;
+      --mm2: #ff3b5c;
+      --gold: #f5b942;
+      --ok: #22c55e;
+      --err: #ef4444;
     }
-    * { box-sizing: border-box; font-family: ui-sans-serif, system-ui, sans-serif; }
-    body { margin: 0; background: var(--bg); color: var(--text); }
+    * { box-sizing: border-box; font-family: Inter, ui-sans-serif, system-ui, sans-serif; }
+    body {
+      margin: 0; color: var(--text); min-height: 100vh;
+      background:
+        radial-gradient(920px 520px at 10% -10%, rgba(155, 92, 255, 0.2), transparent 60%),
+        radial-gradient(780px 460px at 90% 0%, rgba(255, 59, 92, 0.14), transparent 58%),
+        var(--bg);
+    }
     header {
-      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
-      padding: 16px 24px; border-bottom: 1px solid var(--border); background: #0f0d16;
+      position: sticky; top: 0; z-index: 20; backdrop-filter: blur(14px);
+      background: rgba(10, 8, 17, 0.86); border-bottom: 1px solid var(--border);
     }
-    .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; background: #22c55e; }
-    .dot.stale { background: #ef4444; }
-    main { max-width: 1160px; margin: 24px auto; padding: 0 16px; display: grid; gap: 20px; }
-    .box { border: 1px solid var(--border); background: var(--panel); padding: 16px; border-radius: 8px; }
-    .box-title { font-weight: 700; margin-bottom: 12px; color: var(--gold); }
-    .controls { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
-    button, input { background: #1d1929; color: var(--text); border: 1px solid var(--border); padding: 8px 12px; border-radius: 6px; }
-    button.active { border-color: var(--gold); color: var(--gold); }
-    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
-    .card { border: 1px solid var(--border); padding: 12px; border-radius: 6px; background: #100e18; }
-    .tag-sab { color: var(--sab); font-weight: 700; }
-    .tag-mm2 { color: var(--mm2); font-weight: 700; }
-    .muted { color: var(--muted); font-size: 0.85rem; }
+    .bar {
+      max-width: 1220px; margin: 0 auto; padding: 14px 20px;
+      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 800; letter-spacing: 0.04em; }
+    .mark {
+      width: 34px; height: 34px; border-radius: 10px; display: grid; place-items: center; color: var(--gold);
+      background: linear-gradient(135deg, rgba(155, 92, 255, 0.28), rgba(245, 185, 66, 0.22));
+      border: 1px solid rgba(245, 185, 66, 0.45);
+    }
+    .pill {
+      display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: 999px;
+      background: var(--card); border: 1px solid var(--border); font-size: 0.82rem; color: var(--muted);
+    }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 10px var(--ok); }
+    .dot.stale { background: var(--err); box-shadow: 0 0 10px var(--err); }
+    main { max-width: 1220px; margin: 24px auto 64px; padding: 0 20px; display: grid; gap: 20px; }
+    .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; }
+    .stat { background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 15px 17px; }
+    .stat-k { font-size: 0.74rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.08em; }
+    .stat-v { font-size: 1.6rem; font-weight: 800; margin-top: 4px; }
+    .tabs { display: flex; flex-wrap: wrap; gap: 8px; justify-content: space-between; align-items: center; }
+    .tab-group, .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    button, input {
+      background: var(--card); color: var(--text); border: 1px solid var(--border);
+      padding: 8px 13px; border-radius: 10px; font-size: 0.87rem; outline: none; transition: 140ms ease;
+    }
+    button { cursor: pointer; }
+    button:hover, input:focus { border-color: var(--gold); }
+    button.active { background: rgba(245, 185, 66, 0.16); border-color: var(--gold); color: var(--gold); font-weight: 700; }
+    .box { background: var(--panel); border: 1px solid var(--border); border-radius: 16px; padding: 20px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 13px; }
+    .compact .grid { grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 9px; }
+    .card {
+      background: var(--card); border: 1px solid rgba(255,255,255,0.07); border-radius: 12px; padding: 14px 16px;
+      display: grid; gap: 8px; transition: 140ms ease;
+    }
+    .compact .card { padding: 10px 12px; gap: 5px; }
+    .card:hover { border-color: rgba(245, 185, 66, 0.45); transform: translateY(-2px); }
+    .top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+    .badge { font-size: 0.72rem; font-weight: 700; padding: 3px 8px; border-radius: 999px; border: 1px solid transparent; }
+    .sab { color: #dcc6ff; background: rgba(155,92,255,0.16); border-color: rgba(155,92,255,0.4); }
+    .mm2 { color: #ffadb9; background: rgba(255,59,92,0.16); border-color: rgba(255,59,92,0.4); }
+    .gold { color: #ffe59e; background: rgba(245,185,66,0.16); border-color: rgba(245,185,66,0.38); }
+    .muted { color: var(--muted); font-size: 0.84rem; }
+    .trusted { color: var(--gold); font-size: 0.82rem; font-weight: 700; }
+    .copy-btn { padding: 5px 9px; font-size: 0.78rem; justify-self: start; }
+    .hidden { display: none; }
+    .toast {
+      position: fixed; bottom: 20px; right: 20px; background: #1c172e; color: var(--gold);
+      border: 1px solid var(--gold); padding: 10px 14px; border-radius: 10px; font-size: 0.85rem;
+      opacity: 0; pointer-events: none; transition: 180ms ease;
+    }
+    .toast.show { opacity: 1; }
   </style>
 </head>
 <body>
   <header>
-    <div><strong>◈ SAB × MM2 │ TRADING &amp; GIVEAWAYS</strong></div>
-    <div><span id="syncDot" class="dot"></span><span id="syncText" class="muted">Syncing...</span></div>
+    <div class="bar">
+      <div class="brand"><div class="mark">◈</div><span>SAB × MM2 HUB <span class="muted">V3</span></span></div>
+      <div class="pill"><span id="dot" class="dot"></span><span id="syncLabel">Connecting...</span></div>
+    </div>
   </header>
-  <main>
-    <section class="box">
-      <div class="box-title">✧ ACTIVE &amp; RECENT GIVEAWAYS</div>
-      <div id="giveaways" class="grid"></div>
+
+  <main id="app">
+    <section class="stats">
+      <div class="stat"><div class="stat-k">⇄ Active Trades</div><div id="sTrades" class="stat-v">0</div></div>
+      <div class="stat"><div class="stat-k">✧ Giveaways</div><div id="sGw" class="stat-v">0</div></div>
+      <div class="stat"><div class="stat-k">◆ Vouches</div><div id="sVouches" class="stat-v">0</div></div>
+      <div class="stat"><div class="stat-k">× Reports</div><div id="sReports" class="stat-v">0</div></div>
     </section>
-    <section class="box">
-      <div class="box-title">⇄ LIVE TRADE BOARD</div>
-      <div class="controls">
-        <button class="active" data-game="ALL">ALL</button>
-        <button data-game="SAB">※ SAB</button>
-        <button data-game="MM2">† MM2</button>
-        <input id="search" placeholder="Search item..." />
+
+    <section class="tabs">
+      <div class="tab-group">
+        <button class="active" data-tab="trades">⇄ Trades</button>
+        <button data-tab="giveaways">✧ Giveaways</button>
+        <button data-tab="vouches">◆ Vouches</button>
+        <button data-tab="logs">× Reports & Audit</button>
       </div>
-      <div id="trades" class="grid"></div>
+      <div class="controls">
+        <button id="compactBtn">Compact</button>
+        <button id="exportBtn">Export JSON</button>
+      </div>
     </section>
-    <section class="box">
-      <div class="box-title">◆ TOP TRADERS LEADERBOARD</div>
-      <div id="leaderboard"></div>
+
+    <section id="tab-trades" class="box">
+      <div class="top" style="margin-bottom:14px;flex-wrap:wrap">
+        <div class="controls">
+          <button class="active" data-game="ALL">ALL</button>
+          <button data-game="SAB">※ SAB</button>
+          <button data-game="MM2">† MM2</button>
+        </div>
+        <input id="search" placeholder="Search item, want, or trader..." />
+      </div>
+      <div id="tradesGrid" class="grid"></div>
+    </section>
+
+    <section id="tab-giveaways" class="box hidden">
+      <div id="gwGrid" class="grid"></div>
+    </section>
+
+    <section id="tab-vouches" class="box hidden">
+      <div id="lbGrid" class="grid" style="margin-bottom:14px"></div>
+      <div id="vouchGrid" class="grid"></div>
+    </section>
+
+    <section id="tab-logs" class="box hidden">
+      <div id="logsGrid" class="grid"></div>
     </section>
   </main>
+
+  <div id="toast" class="toast">Copied</div>
+
   <script>
-    let STATE = { giveaways: [], trades: [], leaderboard: [] };
-    let GAME_FILTER = "ALL";
+    let STATE = { giveaways: [], trades: [], vouches: [], leaderboard: [], reports: [], audits: [], sync: { fresh: false } };
+    let GAME = "ALL";
+    let TAB = "trades";
+
+    const esc = s => String(s ?? "").replace(/[&<>"']/g, m => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[m]));
+    function toast(msg) {
+      const el = document.getElementById("toast");
+      el.textContent = msg;
+      el.classList.add("show");
+      setTimeout(() => el.classList.remove("show"), 1600);
+    }
 
     function render() {
-      const q = document.getElementById("search").value.toLowerCase();
-      document.getElementById("giveaways").innerHTML = STATE.giveaways.map(g => `
-        <div class="card">
-          <div><strong>${g.prize}</strong> (${g.winners_count}x)</div>
-          <div class="muted">Entries: ${g.entries_count} • Status: ${String(g.status).toUpperCase()}</div>
-        </div>
-      `).join("") || `<div class="muted">No giveaways synced yet.</div>`;
+      const q = document.getElementById("search").value.trim().toLowerCase();
+      document.getElementById("sTrades").textContent = STATE.trades.filter(t => t.status === "active").length;
+      document.getElementById("sGw").textContent = STATE.giveaways.length;
+      document.getElementById("sVouches").textContent = (STATE.vouches || []).length;
+      document.getElementById("sReports").textContent = (STATE.reports || []).length;
 
-      const filtered = STATE.trades.filter(t =>
-        (GAME_FILTER === "ALL" || t.game === GAME_FILTER) &&
+      const trades = STATE.trades.filter(t =>
+        (GAME === "ALL" || t.game === GAME) &&
         (!q || `${t.offering} ${t.wanting} ${t.username}`.toLowerCase().includes(q))
       );
-      document.getElementById("trades").innerHTML = filtered.map(t => `
+      document.getElementById("tradesGrid").innerHTML = trades.map(t => `
         <div class="card">
-          <div class="${t.game === "SAB" ? "tag-sab" : "tag-mm2"}">${t.game} ${t.trusted ? "◆" : ""}</div>
-          <div><strong>Offer:</strong> ${t.offering}</div>
-          <div><strong>Want:</strong> ${t.wanting}</div>
-          <div class="muted">${t.username} • ${t.status}</div>
+          <div class="top">
+            <span class="badge ${t.game === "SAB" ? "sab" : "mm2"}">${t.game === "SAB" ? "※ SAB" : "† MM2"}</span>
+            ${t.trusted ? `<span class="trusted">◆ TRUSTED</span>` : `<span class="muted">${esc(t.status)}</span>`}
+          </div>
+          <div><strong>Offer:</strong> ${esc(t.offering)}</div>
+          <div><strong>Want:</strong> ${esc(t.wanting)}</div>
+          <div class="muted">◈ ${esc(t.username)}</div>
+          <button class="copy-btn" onclick="copyTrade('${esc(t.game)}','${esc(t.offering)}','${esc(t.wanting)}')">Copy Ad</button>
         </div>
-      `).join("") || `<div class="muted">No active trades.</div>`;
+      `).join("") || `<div class="muted">No trades match.</div>`;
 
-      document.getElementById("leaderboard").innerHTML = STATE.leaderboard.map((r, i) =>
-        `<div>#${i + 1} &lt;@${r.user_id}&gt; — <strong>${r.vouch_count}</strong> vouches</div>`
-      ).join("") || `<div class="muted">No vouches yet.</div>`;
+      document.getElementById("gwGrid").innerHTML = STATE.giveaways.map(g => `
+        <div class="card">
+          <div class="top"><strong>${esc(g.prize)}</strong><span class="badge gold">${esc(String(g.status || "open").toUpperCase())}</span></div>
+          <div class="muted">★ ${esc(g.winners_count)}x  •  ✧ ${esc(g.entries_count)} entries</div>
+        </div>
+      `).join("") || `<div class="muted">No giveaways yet.</div>`;
+
+      document.getElementById("lbGrid").innerHTML = STATE.leaderboard.map((r, i) => `
+        <div class="card"><div class="top"><strong>#${i + 1} &lt;@${esc(r.user_id)}&gt;</strong><span class="badge gold">◆ ${esc(r.vouch_count)}</span></div></div>
+      `).join("") || `<div class="muted">No leaderboard data.</div>`;
+
+      document.getElementById("vouchGrid").innerHTML = (STATE.vouches || []).map(v => `
+        <div class="card">
+          <div class="top"><span class="badge gold">◆ VOUCH</span><span class="muted">&lt;@${esc(v.target_user_id)}&gt;</span></div>
+          <div><strong>Item:</strong> ${esc(v.item)}</div>
+          <div class="muted">From &lt;@${esc(v.voucher_user_id)}&gt;</div>
+        </div>
+      `).join("") || `<div class="muted">No vouches logged.</div>`;
+
+      const logs = [
+        ...(STATE.reports || []).map(r => ({ kind: "REPORT", text: `Target <@${r.target_id}> — ${r.reason}` })),
+        ...(STATE.audits || []).map(a => ({ kind: "AUDIT", text: `${a.action} → ${a.target}` })),
+      ];
+      document.getElementById("logsGrid").innerHTML = logs.map(l => `
+        <div class="card"><span class="badge mm2">${esc(l.kind)}</span><div>${esc(l.text)}</div></div>
+      `).join("") || `<div class="muted">No logs yet.</div>`;
     }
+
+    window.copyTrade = (game, offer, want) => {
+      navigator.clipboard?.writeText(`⇄ **${game} TRADE** | Offer: \`${offer}\` → Want: \`${want}\``);
+      toast("Trade ad copied");
+    };
 
     async function refresh() {
-      const res = await fetch("/api/overview");
-      STATE = await res.json();
-      const dot = document.getElementById("syncDot");
-      const txt = document.getElementById("syncText");
-      dot.className = STATE.sync.fresh ? "dot" : "dot stale";
-      txt.textContent = STATE.sync.fresh ? "Live DB Sync" : "Sync Stale";
-      render();
+      try {
+        const res = await fetch("/api/overview");
+        if (!res.ok) return;
+        STATE = await res.json();
+        document.getElementById("dot").className = STATE.sync?.fresh ? "dot" : "dot stale";
+        document.getElementById("syncLabel").textContent = STATE.sync?.fresh ? "Live DB Sync" : "Bot-Only / Stale";
+        render();
+      } catch (_) {}
     }
 
-    document.querySelectorAll("button[data-game]").forEach(btn => {
-      btn.addEventListener("click", () => {
-        document.querySelectorAll("button[data-game]").forEach(b => b.classList.remove("active"));
-        btn.classList.add("active");
-        GAME_FILTER = btn.dataset.game;
-        render();
-      });
-    });
+    document.querySelectorAll("[data-tab]").forEach(b => b.addEventListener("click", () => {
+      TAB = b.dataset.tab;
+      document.querySelectorAll("[data-tab]").forEach(x => x.classList.toggle("active", x === b));
+      ["trades", "giveaways", "vouches", "logs"].forEach(id =>
+        document.getElementById("tab-" + id).classList.toggle("hidden", id !== TAB)
+      );
+    }));
+    document.querySelectorAll("[data-game]").forEach(b => b.addEventListener("click", () => {
+      GAME = b.dataset.game;
+      document.querySelectorAll("[data-game]").forEach(x => x.classList.toggle("active", x === b));
+      render();
+    }));
     document.getElementById("search").addEventListener("input", render);
+    document.getElementById("compactBtn").addEventListener("click", () => document.getElementById("app").classList.toggle("compact"));
+    document.getElementById("exportBtn").addEventListener("click", () => {
+      const blob = new Blob([JSON.stringify(STATE, null, 2)], { type: "application/json" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = "sab-mm2-hub-v3.json";
+      a.click();
+      toast("JSON exported");
+    });
 
     refresh();
     const es = new EventSource("/api/stream");
