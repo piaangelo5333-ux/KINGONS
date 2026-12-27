@@ -1,3 +1,7 @@
+databases:
+  - name: sab-mm2-db
+    plan: free
+
 services:
   - type: web
     name: sab-mm2-hub-api
@@ -8,13 +12,15 @@ services:
     envVars:
       - key: BOT_SYNC_SECRET
         generateValue: true
-      - key: SAB_MM2_DB
-        value: /tmp/hub.db
+      - key: DATABASE_URL
+        fromDatabase:
+          name: sab-mm2-db
+          property: connectionString
 
   - type: worker
     name: sab-mm2-hub-bot
     runtime: python
-    plan: free
+    plan: starter
     buildCommand: pip install -r requirements.txt
     startCommand: python bot.py
     envVars:
@@ -27,5 +33,7 @@ services:
           envVarKey: BOT_SYNC_SECRET
       - key: API_SYNC_URL
         value: https://sab-mm2-hub-api.onrender.com/api/sync
-      - key: SAB_MM2_DB
-        value: /tmp/hub.db
+      - key: DATABASE_URL
+        fromDatabase:
+          name: sab-mm2-db
+          property: connectionString
