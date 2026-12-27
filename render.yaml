@@ -2,7 +2,7 @@ services:
   - type: web
     name: kingons-sab-mm2-hub
     runtime: python
-    plan: starter
+    plan: free
     buildCommand: pip install -r requirements.txt
     startCommand: uvicorn api:app --host 0.0.0.0 --port $PORT
     healthCheckPath: /healthz
@@ -16,4 +16,12 @@ services:
       - key: BOT_SYNC_SECRET
         sync: false
       - key: DATABASE_URL
-        sync: false
+        fromDatabase:
+          name: kingons-postgres
+          property: connectionString
+
+databases:
+  - name: kingons-postgres
+    databaseName: kingons
+    user: kingons
+    plan: free
