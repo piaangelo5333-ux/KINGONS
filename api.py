@@ -3,9 +3,11 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import time
 from contextlib import asynccontextmanager
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
@@ -69,7 +71,24 @@ async def lifespan(app: FastAPI):
                 pass
 
 
-app = FastAPI(title="SAB x MM2 Hub API", lifespan=lifespan)
+app = FastAPI(title="Kingons Hub API", lifespan=lifespan)
+
+
+def _http_url(value: Any) -> str:
+    url = str(value or "").strip()
+    parsed = urlsplit(url)
+    if parsed.scheme in ("http", "https") and parsed.netloc:
+        return url
+    return ""
+
+
+def _discord_link(guild_id: str, channel_id: str, message_id: Optional[str] = None) -> str:
+    if not re.fullmatch(r"\d+", guild_id) or not re.fullmatch(r"\d+", channel_id):
+        return ""
+    path = f"https://discord.com/channels/{guild_id}/{channel_id}"
+    if message_id and re.fullmatch(r"\d+", str(message_id)):
+        path += f"/{message_id}"
+    return path
 
 
 def _verify_signature(raw_body: bytes, sig_header: Optional[str]) -> bool:
@@ -100,9 +119,24 @@ async def healthz() -> Dict[str, Any]:
 @app.get("/api/overview")
 async def overview() -> JSONResponse:
     giveaways = db.fetch_all("SELECT * FROM giveaways ORDER BY updated_at DESC LIMIT 50")
+    discord_config = hub_bot.CFG.get("discord", {})
+    configured_guild_id = str(discord_config.get("guild_id", "")).strip()
+    resolved_guild_id = configured_guild_id
+    if not resolved_guild_id and len(hub_bot.bot.guilds) == 1:
+        resolved_guild_id = str(hub_bot.bot.guilds[0].id)
     for g in giveaways:
         entries = json.loads(g.get("entries_json") or "[]")
         g["entries_count"] = len(entries)
+        g["winners"] = json.loads(g.get("winners_json") or "[]")
+
+        guild_id = resolved_guild_id
+        channel_id = str(g.get("channel_id") or "")
+        if not guild_id and channel_id.isdigit():
+            channel = hub_bot.bot.get_channel(int(channel_id))
+            if channel and getattr(channel, "guild", None):
+                guild_id = str(channel.guild.id)
+                resolved_guild_id = guild_id
+        g["discord_url"] = _discord_link(guild_id, channel_id, str(g.get("message_id") or ""))
 
     trades = db.fetch_all("SELECT * FROM trades ORDER BY last_bump DESC, created_at DESC LIMIT 100")
     vouches = db.fetch_all("SELECT * FROM vouches WHERE status='valid' ORDER BY created_at DESC LIMIT 50")
@@ -124,6 +158,26 @@ async def overview() -> JSONResponse:
     last_sync_row = db.fetch_one("SELECT v FROM meta WHERE k='last_sync'")
     last_sync = int(last_sync_row["v"]) if last_sync_row and str(last_sync_row["v"]).isdigit() else 0
     fresh = (now - last_sync) < 120 if last_sync else hub_bot.bot.is_ready()
+    channel_ids = dict(discord_config.get("channel_ids", {}))
+    guild_id = resolved_guild_id
+    if not guild_id and len(hub_bot.bot.guilds) == 1:
+        guild_id = str(hub_bot.bot.guilds[0].id)
+    if guild_id.isdigit():
+        guild = hub_bot.bot.get_guild(int(guild_id))
+        if guild:
+            for key, setting in (("sab_trading", "sab_trading"), ("mm2_trading", "mm2_trading")):
+                if not str(channel_ids.get(key, "")).isdigit():
+                    channel = hub_bot.discord.utils.get(
+                        guild.text_channels,
+                        name=hub_bot.CFG["channels"].get(setting, ""),
+                    )
+                    if channel:
+                        channel_ids[key] = str(channel.id)
+    community = {
+        "invite_url": _http_url(discord_config.get("invite_url")),
+        "sab_channel_url": _discord_link(guild_id, str(channel_ids.get("sab_trading", ""))),
+        "mm2_channel_url": _discord_link(guild_id, str(channel_ids.get("mm2_trading", ""))),
+    }
 
     return JSONResponse(
         {
@@ -134,6 +188,7 @@ async def overview() -> JSONResponse:
             "reports": reports,
             "audits": audits,
             "sync": {"fresh": fresh, "last_sync": last_sync, "bot_ready": hub_bot.bot.is_ready()},
+            "community": community,
         }
     )
 
@@ -155,14 +210,22 @@ async def sync_from_bot(request: Request, x_signature: Optional[str] = Header(de
         existing = db.fetch_one("SELECT message_id FROM giveaways WHERE message_id=?", (str(data["message_id"]),))
         if existing:
             db.execute(
-                "UPDATE giveaways SET status=?, entries_json=?, winners_json=?, updated_at=? WHERE message_id=?",
-                (data.get("status", "open"), entries_json, winners_json, now, str(data["message_id"])),
+                "UPDATE giveaways SET status=?, entries_json=?, winners_json=?, updated_at=?, starts_at=?, booster_mult=? WHERE message_id=?",
+                (
+                    data.get("status", "open"),
+                    entries_json,
+                    winners_json,
+                    now,
+                    int(data.get("starts_at", 0)),
+                    max(1, int(data.get("booster_mult", 1))),
+                    str(data["message_id"]),
+                ),
             )
         else:
             db.execute(
                 """
-                INSERT INTO giveaways (message_id, channel_id, game, prize, winners_count, host_id, ends_at, status, booster_mult, entries_json, winners_json, updated_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+                INSERT INTO giveaways (message_id, channel_id, game, prize, winners_count, host_id, starts_at, ends_at, status, booster_mult, entries_json, winners_json, updated_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """,
                 (
                     str(data["message_id"]),
@@ -171,9 +234,10 @@ async def sync_from_bot(request: Request, x_signature: Optional[str] = Header(de
                     data.get("prize", ""),
                     int(data.get("winners_count", 1)),
                     str(data.get("host_id", "")),
+                    int(data.get("starts_at", 0)),
                     int(data.get("ends_at", now)),
                     data.get("status", "open"),
-                    2,
+                    int(data.get("booster_mult", 1)),
                     entries_json,
                     winners_json,
                     now,
@@ -222,7 +286,13 @@ async def sync_from_bot(request: Request, x_signature: Optional[str] = Header(de
     elif kind == "audit":
         db.execute(
             "INSERT INTO audit_logs (actor_id, action, target, meta_json, created_at) VALUES (?,?,?,?,?)",
-            (str(data.get("actor_id", "bot")), str(data.get("action", "")), str(data.get("target", "")), "{}", now),
+            (
+                str(data.get("actor_id", "bot")),
+                str(data.get("action", "")),
+                str(data.get("target", "")),
+                json.dumps(data.get("meta") or {}),
+                now,
+            ),
         )
 
     if db.IS_POSTGRES:
