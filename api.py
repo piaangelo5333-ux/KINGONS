@@ -30,7 +30,7 @@ _rate_buckets: Dict[str, list] = defaultdict(list)
 
 @app.on_event("startup")
 def on_startup() -> None:
-    db.init_schema()
+    db.init_schema(force=True)
 
 
 def check_rate_limit(ip: str, limit: int = 120, window: int = 60) -> None:
@@ -170,14 +170,7 @@ async def sync_from_bot(request: Request, x_signature: Optional[str] = Header(de
             INSERT INTO vouches (target_user_id, voucher_user_id, item, proof_url, status, created_at)
             VALUES (?,?,?,?,?,?)
             """,
-            (
-                str(d["target_user_id"]),
-                str(d["voucher_user_id"]),
-                d["item"],
-                d.get("proof_url"),
-                d.get("status", "valid"),
-                now,
-            ),
+            (str(d["target_user_id"]), str(d["voucher_user_id"]), d["item"], d.get("proof_url"), d.get("status", "valid"), now),
         )
     elif payload.kind == "report":
         db.execute(
