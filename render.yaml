@@ -1,0 +1,31 @@
+services:
+  - type: web
+    name: sab-mm2-hub-api
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn api:app --host 0.0.0.0 --port $PORT
+    envVars:
+      - key: BOT_SYNC_SECRET
+        generateValue: true
+      - key: SAB_MM2_DB
+        value: /tmp/hub.db
+
+  - type: worker
+    name: sab-mm2-hub-bot
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: python bot.py
+    envVars:
+      - key: DISCORD_TOKEN
+        sync: false
+      - key: BOT_SYNC_SECRET
+        fromService:
+          name: sab-mm2-hub-api
+          type: web
+          envVarKey: BOT_SYNC_SECRET
+      - key: API_SYNC_URL
+        value: https://sab-mm2-hub-api.onrender.com/api/sync
+      - key: SAB_MM2_DB
+        value: /tmp/hub.db
