@@ -51,9 +51,10 @@ def init_schema(force: bool = False) -> None:
             prize TEXT NOT NULL,
             winners_count INTEGER NOT NULL DEFAULT 1,
             host_id TEXT NOT NULL,
+            starts_at BIGINT NOT NULL DEFAULT 0,
             ends_at BIGINT NOT NULL,
             status TEXT NOT NULL DEFAULT 'open',
-            booster_mult INTEGER NOT NULL DEFAULT 2,
+            booster_mult INTEGER NOT NULL DEFAULT 1,
             entries_json TEXT NOT NULL DEFAULT '[]',
             winners_json TEXT NOT NULL DEFAULT '[]',
             updated_at BIGINT NOT NULL
@@ -155,12 +156,16 @@ def init_schema(force: bool = False) -> None:
             with conn.cursor() as cur:
                 for sql in statements:
                     cur.execute(sql)
+                cur.execute("ALTER TABLE giveaways ADD COLUMN IF NOT EXISTS starts_at BIGINT NOT NULL DEFAULT 0")
             conn.commit()
     else:
         conn = _sqlite_conn()
         try:
             for sql in statements:
                 conn.execute(sql)
+            columns = {row["name"] for row in conn.execute("PRAGMA table_info(giveaways)")}
+            if "starts_at" not in columns:
+                conn.execute("ALTER TABLE giveaways ADD COLUMN starts_at INTEGER NOT NULL DEFAULT 0")
             conn.commit()
         finally:
             conn.close()
