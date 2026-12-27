@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>◈ SAB × MM2 Hub</title>
+  <style>
+    :root {
+      --bg: #0b0a10; --panel: #14121d; --border: #2c263d;
+      --text: #f3effa; --muted: #9d94b3; --sab: #9b5cff; --mm2: #ff3b5c; --gold: #f5b942;
+    }
+    * { box-sizing: border-box; font-family: ui-sans-serif, system-ui, sans-serif; }
+    body { margin: 0; background: var(--bg); color: var(--text); }
+    header {
+      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+      padding: 16px 24px; border-bottom: 1px solid var(--border); background: #0f0d16;
+    }
+    .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; background: #22c55e; }
+    .dot.stale { background: #ef4444; }
+    main { max-width: 1160px; margin: 24px auto; padding: 0 16px; display: grid; gap: 20px; }
+    .box { border: 1px solid var(--border); background: var(--panel); padding: 16px; border-radius: 8px; }
+    .box-title { font-weight: 700; margin-bottom: 12px; color: var(--gold); }
+    .controls { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+    button, input { background: #1d1929; color: var(--text); border: 1px solid var(--border); padding: 8px 12px; border-radius: 6px; }
+    button.active { border-color: var(--gold); color: var(--gold); }
+    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
+    .card { border: 1px solid var(--border); padding: 12px; border-radius: 6px; background: #100e18; }
+    .tag-sab { color: var(--sab); font-weight: 700; }
+    .tag-mm2 { color: var(--mm2); font-weight: 700; }
+    .muted { color: var(--muted); font-size: 0.85rem; }
+  </style>
+</head>
+<body>
+  <header>
+    <div><strong>◈ SAB × MM2 │ TRADING &amp; GIVEAWAYS</strong></div>
+    <div><span id="syncDot" class="dot"></span><span id="syncText" class="muted">Syncing...</span></div>
+  </header>
+  <main>
+    <section class="box">
+      <div class="box-title">✧ ACTIVE &amp; RECENT GIVEAWAYS</div>
+      <div id="giveaways" class="grid"></div>
+    </section>
+    <section class="box">
+      <div class="box-title">⇄ LIVE TRADE BOARD</div>
+      <div class="controls">
+        <button class="active" data-game="ALL">ALL</button>
+        <button data-game="SAB">※ SAB</button>
+        <button data-game="MM2">† MM2</button>
+        <input id="search" placeholder="Search item..." />
+      </div>
+      <div id="trades" class="grid"></div>
+    </section>
+    <section class="box">
+      <div class="box-title">◆ TOP TRADERS LEADERBOARD</div>
+      <div id="leaderboard"></div>
+    </section>
+  </main>
+  <script>
+    let STATE = { giveaways: [], trades: [], leaderboard: [] };
+    let GAME_FILTER = "ALL";
+
+    function render() {
+      const q = document.getElementById("search").value.toLowerCase();
+      document.getElementById("giveaways").innerHTML = STATE.giveaways.map(g => `
+        <div class="card">
+          <div><strong>${g.prize}</strong> (${g.winners_count}x)</div>
+          <div class="muted">Entries: ${g.entries_count} • Status: ${String(g.status).toUpperCase()}</div>
+        </div>
+      `).join("") || `<div class="muted">No giveaways synced yet.</div>`;
+
+      const filtered = STATE.trades.filter(t =>
+        (GAME_FILTER === "ALL" || t.game === GAME_FILTER) &&
+        (!q || `${t.offering} ${t.wanting} ${t.username}`.toLowerCase().includes(q))
+      );
+      document.getElementById("trades").innerHTML = filtered.map(t => `
+        <div class="card">
+          <div class="${t.game === "SAB" ? "tag-sab" : "tag-mm2"}">${t.game} ${t.trusted ? "◆" : ""}</div>
+          <div><strong>Offer:</strong> ${t.offering}</div>
+          <div><strong>Want:</strong> ${t.wanting}</div>
+          <div class="muted">${t.username} • ${t.status}</div>
+        </div>
+      `).join("") || `<div class="muted">No active trades.</div>`;
+
+      document.getElementById("leaderboard").innerHTML = STATE.leaderboard.map((r, i) =>
+        `<div>#${i + 1} &lt;@${r.user_id}&gt; — <strong>${r.vouch_count}</strong> vouches</div>`
+      ).join("") || `<div class="muted">No vouches yet.</div>`;
+    }
+
+    async function refresh() {
+      const res = await fetch("/api/overview");
+      STATE = await res.json();
+      const dot = document.getElementById("syncDot");
+      const txt = document.getElementById("syncText");
+      dot.className = STATE.sync.fresh ? "dot" : "dot stale";
+      txt.textContent = STATE.sync.fresh ? "Live DB Sync" : "Sync Stale";
+      render();
+    }
+
+    document.querySelectorAll("button[data-game]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll("button[data-game]").forEach(b => b.classList.remove("active"));
+        btn.classList.add("active");
+        GAME_FILTER = btn.dataset.game;
+        render();
+      });
+    });
+    document.getElementById("search").addEventListener("input", render);
+
+    refresh();
+    const es = new EventSource("/api/stream");
+    es.onmessage = () => refresh();
+  </script>
+</body>
+</html>
