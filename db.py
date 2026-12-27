@@ -1,0 +1,150 @@
+import os
+import sqlite3
+from contextlib import contextmanager
+from typing import Any, Dict, Iterator, List, Optional
+
+import psycopg
+from psycopg.rows import dict_row
+
+DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
+SQLITE_PATH = os.getenv("SAB_MM2_DB", "hub.db")
+IS_POSTGRES = DATABASE_URL.startswith("postgres://") or DATABASE_URL.startswith("postgresql://")
+
+
+def _sql(query: str) -> str:
+    return query.replace("?", "%s") if IS_POSTGRES else query
+
+
+@contextmanager
+def get_conn() -> Iterator[Any]:
+    if IS_POSTGRES:
+        conn = psycopg.connect(DATABASE_URL, row_factory=dict_row)
+        try:
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+    else:
+        conn = sqlite3.connect(SQLITE_PATH)
+        conn.row_factory = sqlite3.Row
+        try:
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+
+def fetch_all(query: str, params: tuple = ()) -> List[Dict[str, Any]]:
+    with get_conn() as conn:
+        cur = conn.execute(_sql(query), params)
+        rows = cur.fetchall()
+        return [dict(r) for r in rows]
+
+
+def fetch_one(query: str, params: tuple = ()) -> Optional[Dict[str, Any]]:
+    with get_conn() as conn:
+        cur = conn.execute(_sql(query), params)
+        row = cur.fetchone()
+        return dict(row) if row else None
+
+
+def execute(query: str, params: tuple = ()) -> None:
+    with get_conn() as conn:
+        conn.execute(_sql(query), params)
+
+
+def init_schema() -> None:
+    serial_pk = "SERIAL PRIMARY KEY" if IS_POSTGRES else "INTEGER PRIMARY KEY AUTOINCREMENT"
+    statements = [
+        """
+        CREATE TABLE IF NOT EXISTS giveaways (
+            message_id TEXT PRIMARY KEY,
+            channel_id TEXT NOT NULL,
+            game TEXT NOT NULL DEFAULT 'MIXED',
+            prize TEXT NOT NULL,
+            winners_count INTEGER NOT NULL DEFAULT 1,
+            host_id TEXT NOT NULL,
+            ends_at BIGINT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'open',
+            required_role TEXT,
+            entry_cap INTEGER,
+            booster_mult INTEGER NOT NULL DEFAULT 2,
+            entries_json TEXT NOT NULL DEFAULT '[]',
+            winners_json TEXT NOT NULL DEFAULT '[]',
+            claimed INTEGER NOT NULL DEFAULT 0,
+            updated_at BIGINT NOT NULL
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS trades (
+            id TEXT PRIMARY KEY,
+            message_id TEXT,
+            channel_id TEXT,
+            user_id TEXT NOT NULL,
+            username TEXT NOT NULL,
+            trusted INTEGER NOT NULL DEFAULT 0,
+            game TEXT NOT NULL,
+            offering TEXT NOT NULL,
+            wanting TEXT NOT NULL,
+            private_server_link TEXT,
+            status TEXT NOT NULL DEFAULT 'active',
+            last_bump BIGINT NOT NULL DEFAULT 0,
+            created_at BIGINT NOT NULL,
+            expires_at BIGINT NOT NULL
+        )
+        """,
+        f"""
+        CREATE TABLE IF NOT EXISTS vouches (
+            id {serial_pk},
+            target_user_id TEXT NOT NULL,
+            voucher_user_id TEXT NOT NULL,
+            item TEXT NOT NULL,
+            proof_url TEXT,
+            status TEXT NOT NULL DEFAULT 'valid',
+            created_at BIGINT NOT NULL
+        )
+        """,
+        f"""
+        CREATE TABLE IF NOT EXISTS reports (
+            id {serial_pk},
+            reporter_id TEXT NOT NULL,
+            target_id TEXT NOT NULL,
+            reason TEXT NOT NULL,
+            proof_url TEXT,
+            status TEXT NOT NULL DEFAULT 'open',
+            created_at BIGINT NOT NULL
+        )
+        """,
+        f"""
+        CREATE TABLE IF NOT EXISTS audit_logs (
+            id {serial_pk},
+            actor_id TEXT NOT NULL,
+            action TEXT NOT NULL,
+            target TEXT NOT NULL,
+            meta_json TEXT NOT NULL DEFAULT '{{}}',
+            created_at BIGINT NOT NULL
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS watchlist (
+            user_id TEXT PRIMARY KEY,
+            reason TEXT NOT NULL,
+            added_at BIGINT NOT NULL
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS meta (
+            k TEXT PRIMARY KEY,
+            v TEXT NOT NULL
+        )
+        """,
+    ]
+    with get_conn() as conn:
+        for stmt in statements:
+            conn.execute(stmt)
