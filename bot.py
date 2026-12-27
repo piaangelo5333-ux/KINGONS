@@ -14,9 +14,9 @@ from discord.ext import commands, tasks
 
 import db
 
-TOKEN = os.getenv("DISCORD_TOKEN", "")
-API_URL = os.getenv("API_SYNC_URL", "http://127.0.0.1:8000/api/sync")
-BOT_SYNC_SECRET = os.getenv("BOT_SYNC_SECRET", "change-me-in-production")
+TOKEN = os.getenv("DISCORD_TOKEN", "").strip()
+API_URL = os.getenv("API_SYNC_URL", "").strip()
+BOT_SYNC_SECRET = os.getenv("BOT_SYNC_SECRET", "").strip()
 
 
 def load_config() -> dict:
@@ -57,7 +57,9 @@ class HubBot(commands.Bot):
         await super().close()
 
     async def sync_api(self, kind: str, data: dict) -> None:
-        if not self.http_session:
+        if not self.http_session or not API_URL or not BOT_SYNC_SECRET:
+            return
+        if "127.0.0.1" in API_URL or "localhost" in API_URL:
             return
         body = json.dumps({"kind": kind, "data": data}).encode()
         sig = hmac.new(BOT_SYNC_SECRET.encode(), body, hashlib.sha256).hexdigest()
@@ -70,8 +72,8 @@ class HubBot(commands.Bot):
             ) as resp:
                 if resp.status >= 400:
                     print(f"[sync] HTTP {resp.status} for {kind}")
-        except Exception as exc:
-            print(f"[sync] Error ({kind}): {exc}")
+        except Exception:
+            pass
 
     async def log_mod(self, guild: discord.Guild, title: str, description: str, color=discord.Color.red()) -> None:
         ch = discord.utils.get(guild.text_channels, name=CFG["channels"]["mod_logs"])
@@ -81,11 +83,14 @@ class HubBot(commands.Bot):
 
     @tasks.loop(seconds=30)
     async def maintenance_loop(self) -> None:
-        now = int(time.time())
-        db.execute("UPDATE trades SET status='expired' WHERE status='active' AND expires_at <= ?", (now,))
-        due = db.fetch_all("SELECT * FROM giveaways WHERE status='open' AND ends_at <= ?", (now,))
-        for g in due:
-            await finalize_giveaway(self, g, reroll_only=False)
+        try:
+            now = int(time.time())
+            db.execute("UPDATE trades SET status='expired' WHERE status='active' AND expires_at <= ?", (now,))
+            due = db.fetch_all("SELECT * FROM giveaways WHERE status='open' AND ends_at <= ?", (now,))
+            for g in due:
+                await finalize_giveaway(self, g, reroll_only=False)
+        except Exception as exc:
+            print(f"[maintenance_loop] Error: {exc}")
 
     @maintenance_loop.before_loop
     async def before_maintenance_loop(self) -> None:
@@ -129,7 +134,16 @@ async def finalize_giveaway(client: HubBot, g: dict, reroll_only: bool = False) 
     count = int(g["winners_count"])
     channel = client.get_channel(int(g["channel_id"]))
 
-    winners = weighted_draw(channel.guild if isinstance(channel, discord.TextChannel) else None, entries, count, int(g.get("booster_mult", 2))) if entries else []
+    winners = (
+        weighted_draw(
+            channel.guild if isinstance(channel, discord.TextChannel) else None,
+            entries,
+            count,
+            int(g.get("booster_mult", 2)),
+        )
+        if entries
+        else []
+    )
     status = "ended" if winners else "empty"
     db.execute(
         "UPDATE giveaways SET status=?, winners_json=?, updated_at=? WHERE message_id=?",
@@ -266,7 +280,10 @@ class GiveawayView(discord.ui.View):
             msg = "[+] Entry recorded."
 
         now = int(time.time())
-        db.execute("UPDATE giveaways SET entries_json=?, updated_at=? WHERE message_id=?", (json.dumps(entries), now, str(interaction.message.id)))
+        db.execute(
+            "UPDATE giveaways SET entries_json=?, updated_at=? WHERE message_id=?",
+            (json.dumps(entries), now, str(interaction.message.id)),
+        )
         button.label = f"✧ Enter ({len(entries)})"
         await interaction.message.edit(view=self)
         await interaction.response.send_message(msg, ephemeral=True)
@@ -345,7 +362,7 @@ class TradeView(discord.ui.View):
 
 @bot.event
 async def on_ready():
-    print(f"Online: {bot.user} ({bot.user.id}) | Postgres={db.IS_POSTGRES}")
+    print(f"Online: {bot.user} ({bot.user.id}) | Postgres={db.IS_POSTGRES} | SyncEnabled={bool(API_URL and BOT_SYNC_SECRET)}")
 
 
 @bot.event
@@ -378,7 +395,11 @@ async def on_message(message: discord.Message):
 @bot.command()
 @commands.has_permissions(administrator=True)
 async def post_verify(ctx):
-    emb = discord.Embed(title="◈ ━━ VERIFICATION ━━ ◈", description="Click **✓ Verify** to unlock trading & giveaways.", color=discord.Color.green())
+    emb = discord.Embed(
+        title="◈ ━━ VERIFICATION ━━ ◈",
+        description="Click **✓ Verify** to unlock trading & giveaways.",
+        color=discord.Color.green(),
+    )
     await ctx.send(embed=emb, view=VerifyView())
     await ctx.message.delete()
 
@@ -386,7 +407,11 @@ async def post_verify(ctx):
 @bot.command()
 @commands.has_permissions(administrator=True)
 async def post_roles(ctx):
-    emb = discord.Embed(title="◈ ━━ SELF-ROLES ━━ ◈", description="» **※ SAB Trader**\n» **† MM2 Trader**\n» **◈ Giveaway Ping**", color=discord.Color.purple())
+    emb = discord.Embed(
+        title="◈ ━━ SELF-ROLES ━━ ◈",
+        description="» **※ SAB Trader**\n» **† MM2 Trader**\n» **◈ Giveaway Ping**",
+        color=discord.Color.purple(),
+    )
     await ctx.send(embed=emb, view=SelfRoleView())
     await ctx.message.delete()
 
@@ -487,7 +512,11 @@ async def drop(ctx, *, prize: str):
     btn = discord.ui.Button(label="✧ Claim Drop", style=discord.ButtonStyle.success)
     btn.callback = claim_cb
     view.add_item(btn)
-    emb = discord.Embed(title="✧ ━━ FLASH DROP ━━ ✧", description=f"**Prize:** {prize}\nFirst click wins.", color=discord.Color.gold())
+    emb = discord.Embed(
+        title="✧ ━━ FLASH DROP ━━ ✧",
+        description=f"**Prize:** {prize}\nFirst click wins.",
+        color=discord.Color.gold(),
+    )
     await ctx.send(embed=emb, view=view)
     await ctx.message.delete()
 
@@ -563,10 +592,20 @@ class TradeModal(discord.ui.Modal, title="⇄ Post Trade Ad"):
             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             """,
             (
-                payload["id"], payload["message_id"], payload["channel_id"], payload["user_id"],
-                payload["username"], payload["trusted"], payload["game"], payload["offering"],
-                payload["wanting"], payload["private_server_link"], payload["status"],
-                payload["last_bump"], payload["created_at"], payload["expires_at"],
+                payload["id"],
+                payload["message_id"],
+                payload["channel_id"],
+                payload["user_id"],
+                payload["username"],
+                payload["trusted"],
+                payload["game"],
+                payload["offering"],
+                payload["wanting"],
+                payload["private_server_link"],
+                payload["status"],
+                payload["last_bump"],
+                payload["created_at"],
+                payload["expires_at"],
             ),
         )
         await interaction.response.send_message(f"[OK] Posted in <#{ch.id}>.", ephemeral=True)
@@ -623,14 +662,24 @@ async def slash_report(interaction: discord.Interaction, user: discord.Member, r
             (str(user.id), reason, now),
         )
     else:
-        db.execute("INSERT OR REPLACE INTO watchlist (user_id, reason, added_at) VALUES (?,?,?)", (str(user.id), reason, now))
+        db.execute(
+            "INSERT OR REPLACE INTO watchlist (user_id, reason, added_at) VALUES (?,?,?)",
+            (str(user.id), reason, now),
+        )
     db.execute(
         "INSERT INTO reports (reporter_id, target_id, reason, proof_url, status, created_at) VALUES (?,?,?,?,'open',?)",
         (str(interaction.user.id), str(user.id), reason, proof_url, now),
     )
-    await bot.log_mod(interaction.guild, "SCAM REPORT", f"**Reporter:** {interaction.user.mention}\n**Target:** {user.mention}\n**Reason:** {reason}")
+    await bot.log_mod(
+        interaction.guild,
+        "SCAM REPORT",
+        f"**Reporter:** {interaction.user.mention}\n**Target:** {user.mention}\n**Reason:** {reason}",
+    )
     await interaction.response.send_message("[OK] Report sent to staff.", ephemeral=True)
     await bot.sync_api("report", {"reporter_id": str(interaction.user.id), "target_id": str(user.id), "reason": reason, "proof_url": proof_url})
 
+
+if not TOKEN:
+    raise RuntimeError("DISCORD_TOKEN is missing.")
 
 bot.run(TOKEN)
