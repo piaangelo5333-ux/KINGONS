@@ -40,7 +40,7 @@ class HubBot(commands.Bot):
         self.last_trade_hashes: Dict[int, tuple] = {}
 
     async def setup_hook(self) -> None:
-        db.init_schema()
+        db.init_schema(force=True)
         self.http_session = aiohttp.ClientSession()
         self.add_view(VerifyView())
         self.add_view(SelfRoleView())
@@ -50,7 +50,8 @@ class HubBot(commands.Bot):
         await self.tree.sync()
 
     async def close(self) -> None:
-        self.maintenance_loop.cancel()
+        if self.maintenance_loop.is_running():
+            self.maintenance_loop.cancel()
         if self.http_session and not self.http_session.closed:
             await self.http_session.close()
         await super().close()
@@ -85,6 +86,11 @@ class HubBot(commands.Bot):
         due = db.fetch_all("SELECT * FROM giveaways WHERE status='open' AND ends_at <= ?", (now,))
         for g in due:
             await finalize_giveaway(self, g, reroll_only=False)
+
+    @maintenance_loop.before_loop
+    async def before_maintenance_loop(self) -> None:
+        db.init_schema(force=True)
+        await self.wait_until_ready()
 
 
 bot = HubBot()
@@ -122,9 +128,8 @@ async def finalize_giveaway(client: HubBot, g: dict, reroll_only: bool = False) 
     entries: List[str] = json.loads(g.get("entries_json") or "[]")
     count = int(g["winners_count"])
     channel = client.get_channel(int(g["channel_id"]))
-    guild = channel.guild if isinstance(channel, discord.TextChannel) else None
 
-    winners = weighted_draw(guild, entries, count, int(g.get("booster_mult", 2))) if entries else []
+    winners = weighted_draw(channel.guild if isinstance(channel, discord.TextChannel) else None, entries, count, int(g.get("booster_mult", 2))) if entries else []
     status = "ended" if winners else "empty"
     db.execute(
         "UPDATE giveaways SET status=?, winners_json=?, updated_at=? WHERE message_id=?",
