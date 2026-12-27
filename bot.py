@@ -10,12 +10,19 @@ from typing import Dict, List, Optional
 
 import aiohttp
 import discord
+from dotenv import load_dotenv
 from discord.ext import commands, tasks
+
+load_dotenv()
 
 import db
 
 TOKEN = os.getenv("DISCORD_TOKEN", "").strip()
 API_URL = os.getenv("API_SYNC_URL", "").strip()
+if not API_URL:
+    render_url = os.getenv("RENDER_EXTERNAL_URL", "").strip().rstrip("/")
+    if render_url.startswith(("http://", "https://")):
+        API_URL = f"{render_url}/api/sync"
 BOT_SYNC_SECRET = os.getenv("BOT_SYNC_SECRET", "").strip()
 
 
@@ -31,12 +38,175 @@ intents.guilds = True
 intents.members = True
 intents.message_content = True
 
-COLOR_SAB = 0x9B5CFF
-COLOR_MM2 = 0xFF3B5C
-COLOR_GOLD = 0xF5B942
-COLOR_OK = 0x22C55E
+COLOR_SAB = 0xA795FF
+COLOR_MM2 = 0xB49AFF
+COLOR_GOLD = 0xE8BC78
+COLOR_OK = 0x83D6AE
 COLOR_WARN = 0xF97316
 COLOR_MUTED = 0x475569
+
+
+def giveaway_booster_multiplier(guild: Optional[discord.Guild]) -> int:
+    multiplier = max(1, int(CFG.get("giveaway_booster_multiplier", 1)))
+    booster_role = discord.utils.get(guild.roles, name=CFG["roles"]["booster"]) if guild else None
+    return multiplier if multiplier > 1 and booster_role else 1
+
+
+def giveaway_copy(
+    guild: Optional[discord.Guild],
+    game: str,
+    winner_count: int,
+    host_id: str,
+    starts_at: int,
+    ends_at: int,
+    booster_mult: int,
+    scheduled: bool = False,
+) -> List[str]:
+    lines = [
+        f"🎮 **Game** — {game}",
+        f"🏆 **Winners** — {winner_count}",
+        f"👑 **Host** — <@{host_id}>",
+        f"🗓 **Timing** — {'Opens' if scheduled else 'Closes'} <t:{starts_at if scheduled else ends_at}:R>",
+        (
+            "🎟 **How to enter** — Entries open at the scheduled time."
+            if scheduled
+            else "🎟 **How to enter** — Click **Enter** below. Click again to withdraw."
+        ),
+    ]
+    requirements = ["One entry per member."]
+    min_days = max(0, int(CFG.get("min_account_age_days", 0)))
+    if min_days:
+        requirements.append(f"Discord account must be at least {min_days} days old.")
+    required_role = str(CFG.get("giveaway_required_role", "")).strip()
+    if required_role:
+        role = discord.utils.get(guild.roles, name=required_role) if guild else None
+        requirements.append(role.mention if role else f"Requires the {required_role} role.")
+    lines.append("📋 **Requirements** — " + " ".join(requirements))
+    if booster_mult > 1:
+        lines.append(f"✨ **Booster benefit** — Server boosters receive {booster_mult}× raffle weight.")
+    lines.append("🔒 Never share your password or login codes to claim a prize.")
+    return lines
+
+
+async def handle_giveaway_entry(interaction: discord.Interaction) -> None:
+    msg_id = str(interaction.message.id)
+    giveaway = db.fetch_one("SELECT * FROM giveaways WHERE message_id=?", (msg_id,))
+    if not giveaway:
+        await interaction.response.send_message("This giveaway could not be found. Please let staff know.", ephemeral=True)
+        return
+    if giveaway["status"] == "upcoming":
+        await interaction.response.send_message(
+            f"Entries open <t:{giveaway['starts_at']}:R>. Check back then!",
+            ephemeral=True,
+        )
+        return
+    if giveaway["status"] != "open":
+        await interaction.response.send_message("This giveaway has ended. Check the archive for its result.", ephemeral=True)
+        return
+
+    min_days = max(0, int(CFG.get("min_account_age_days", 0)))
+    if min_days and (discord.utils.utcnow() - interaction.user.created_at).days < min_days:
+        await interaction.response.send_message(
+            f"Your Discord account must be at least {min_days} days old to enter.",
+            ephemeral=True,
+        )
+        return
+
+    required_role_name = str(CFG.get("giveaway_required_role", "")).strip()
+    if required_role_name:
+        required_role = discord.utils.get(interaction.guild.roles, name=required_role_name)
+        if not required_role:
+            await bot.log_mod(
+                interaction.guild,
+                "GIVEAWAY ROLE CONFIGURATION",
+                f"Required role `{required_role_name}` is missing; entries are temporarily unavailable.",
+                COLOR_WARN,
+            )
+            await interaction.response.send_message(
+                "Giveaway entry is temporarily unavailable because a required role is missing. Staff have been notified.",
+                ephemeral=True,
+            )
+            return
+        if required_role not in interaction.user.roles:
+            await interaction.response.send_message(
+                f"This giveaway requires the {required_role.mention} role.",
+                ephemeral=True,
+            )
+            return
+
+    entries: List[str] = json.loads(giveaway.get("entries_json") or "[]")
+    user_id = str(interaction.user.id)
+    if user_id not in entries and giveaway.get("entry_cap") and len(entries) >= int(giveaway["entry_cap"]):
+        await interaction.response.send_message("This giveaway has reached its entry limit.", ephemeral=True)
+        return
+
+    await interaction.response.defer(ephemeral=True)
+    if user_id in entries:
+        entries.remove(user_id)
+        response_text = "Your entry was withdrawn."
+    else:
+        entries.append(user_id)
+        response_text = "You're entered! Good luck."
+
+    now = int(time.time())
+    db.execute(
+        "UPDATE giveaways SET entries_json=?, updated_at=? WHERE message_id=?",
+        (json.dumps(entries), now, msg_id),
+    )
+    copy_lines = giveaway_copy(
+        interaction.guild,
+        giveaway["game"],
+        int(giveaway["winners_count"]),
+        str(giveaway["host_id"]),
+        int(giveaway["starts_at"]),
+        int(giveaway["ends_at"]),
+        int(giveaway.get("booster_mult") or 1),
+    )
+    updated_view = (
+        build_card_layout(
+            f"🎁 {giveaway['prize']}",
+            copy_lines,
+            accent_color=COLOR_GOLD,
+            footer="Live Giveaway",
+            mode="giveaway",
+            entry_count=len(entries),
+        )
+        if _has_v2()
+        else build_legacy_giveaway_view(entry_count=len(entries))
+    )
+    try:
+        await interaction.message.edit(view=updated_view)
+    except discord.HTTPException as exc:
+        await bot.log_mod(
+            interaction.guild,
+            "GIVEAWAY CARD UPDATE FAILED",
+            f"Could not refresh giveaway `{msg_id}` after an entry update: {exc}",
+            COLOR_WARN,
+        )
+        await interaction.followup.send(
+            f"{response_text} The entry was saved, but the public counter could not refresh.",
+            ephemeral=True,
+        )
+    else:
+        await interaction.followup.send(f"{response_text} Current entries: {len(entries)}.", ephemeral=True)
+
+    await bot.sync_api(
+        "giveaway",
+        {
+            "message_id": msg_id,
+            "channel_id": str(interaction.channel.id),
+            "game": giveaway["game"],
+            "prize": giveaway["prize"],
+            "winners_count": giveaway["winners_count"],
+            "host_id": giveaway["host_id"],
+            "starts_at": giveaway["starts_at"],
+            "ends_at": giveaway["ends_at"],
+            "booster_mult": giveaway.get("booster_mult") or 1,
+            "status": "open",
+            "entries": entries,
+            "winners": json.loads(giveaway.get("winners_json") or "[]"),
+        },
+    )
 
 
 def _has_v2() -> bool:
@@ -65,7 +235,7 @@ def build_card_layout(
     children: List[discord.ui.Item] = [
         discord.ui.TextDisplay(f"### ◈  {header}\n" + "\n".join(body_lines)),
         _sep(),
-        discord.ui.TextDisplay(f"-# SAB × MM2 Hub  •  {footer}"),
+        discord.ui.TextDisplay(f"-# KINGONS HUB  •  {footer}"),
     ]
 
     if mode == "verify":
@@ -75,13 +245,39 @@ def build_card_layout(
         async def _verify_cb(interaction: discord.Interaction):
             role = discord.utils.get(interaction.guild.roles, name=CFG["roles"]["verified"])
             if not role:
-                await interaction.response.send_message("× Verified role missing.", ephemeral=True)
+                await bot.log_mod(
+                    interaction.guild,
+                    "VERIFICATION ROLE MISSING",
+                    f"Create the configured `{CFG['roles']['verified']}` role and grant the bot permission to assign it.",
+                    COLOR_WARN,
+                )
+                await interaction.response.send_message(
+                    "Verification is temporarily unavailable. Staff have been notified.",
+                    ephemeral=True,
+                )
                 return
             if role in interaction.user.roles:
-                await interaction.response.send_message("◈ Already verified.", ephemeral=True)
+                await interaction.response.send_message("You're already verified — you're all set!", ephemeral=True)
                 return
-            await interaction.user.add_roles(role, reason="Components V2 verification")
-            await interaction.response.send_message("✓ Access granted.", ephemeral=True)
+            await interaction.response.defer(ephemeral=True)
+            try:
+                await interaction.user.add_roles(role, reason="Kingons verification")
+            except discord.Forbidden:
+                await bot.log_mod(
+                    interaction.guild,
+                    "VERIFICATION PERMISSION MISSING",
+                    f"The bot could not assign `{role.name}`. Check its role position and Manage Roles permission.",
+                    COLOR_WARN,
+                )
+                await interaction.followup.send(
+                    "The bot couldn't grant your role. Staff have been notified.",
+                    ephemeral=True,
+                )
+                return
+            await interaction.followup.send(
+                "You're verified! You can now access the trading and giveaway channels.",
+                ephemeral=True,
+            )
 
         btn.callback = _verify_cb
         row.add_item(btn)
@@ -101,6 +297,12 @@ def build_card_layout(
                 role_name = CFG["roles"][k]
                 role = discord.utils.get(interaction.guild.roles, name=role_name)
                 if not role:
+                    await bot.log_mod(
+                        interaction.guild,
+                        "ROLE SELECTOR CONFIGURATION",
+                        f"Create the configured `{role_name}` role for the self-service role panel.",
+                        COLOR_WARN,
+                    )
                     await interaction.response.send_message(f"× Role `{role_name}` missing.", ephemeral=True)
                     return
                 if role in interaction.user.roles:
@@ -114,75 +316,16 @@ def build_card_layout(
             row.add_item(b)
         children.append(row)
 
-    elif mode == "giveaway":
+    elif mode in ("giveaway", "scheduled"):
         row = discord.ui.ActionRow()
-        btn = discord.ui.Button(label=f"✧ Enter ({entry_count})", style=discord.ButtonStyle.success, custom_id="hub_gw_enter_v2")
-
-        async def _gw_cb(interaction: discord.Interaction):
-            msg_id = str(interaction.message.id)
-            row_db = db.fetch_one("SELECT * FROM giveaways WHERE message_id=?", (msg_id,))
-            if not row_db or row_db["status"] != "open":
-                await interaction.response.send_message("× Giveaway closed.", ephemeral=True)
-                return
-
-            min_days = int(CFG.get("min_account_age_days", 0))
-            if min_days > 0 and (discord.utils.utcnow() - interaction.user.created_at).days < min_days:
-                await interaction.response.send_message(f"× Account must be at least **{min_days}d** old.", ephemeral=True)
-                return
-
-            if row_db["required_role"] if "required_role" in row_db and row_db["required_role"] else False:
-                req = discord.utils.get(interaction.guild.roles, name=row_db["required_role"])
-                if req and req not in interaction.user.roles:
-                    await interaction.response.send_message(f"× Requires **{row_db['required_role']}**.", ephemeral=True)
-                    return
-
-            entries: List[str] = json.loads(row_db.get("entries_json") or "[]")
-            uid = str(interaction.user.id)
-            if uid in entries:
-                entries.remove(uid)
-                status_msg = "− Entry withdrawn."
-            else:
-                if row_db.get("entry_cap") and len(entries) >= int(row_db["entry_cap"]):
-                    await interaction.response.send_message("× Entry cap reached.", ephemeral=True)
-                    return
-                entries.append(uid)
-                status_msg = "✧ Entry locked in."
-
-            now = int(time.time())
-            db.execute(
-                "UPDATE giveaways SET entries_json=?, updated_at=? WHERE message_id=?",
-                (json.dumps(entries), now, msg_id),
-            )
-            updated_layout = build_card_layout(
-                "FEATURED GIVEAWAY",
-                [
-                    f"✧ **Prize** — `{row_db['prize']}`",
-                    f"★ **Winners** — `{row_db['winners_count']}x`  •  **Host** — <@{row_db['host_id']}>",
-                    f"◈ **Ends** — <t:{row_db['ends_at']}:R>  •  **Boosters** — `2×` weight",
-                ],
-                accent_color=COLOR_GOLD,
-                footer="Live Raffle • Components V2",
-                mode="giveaway",
-                entry_count=len(entries),
-            )
-            await interaction.message.edit(view=updated_layout)
-            await interaction.response.send_message(status_msg, ephemeral=True)
-            await bot.sync_api(
-                "giveaway",
-                {
-                    "message_id": msg_id,
-                    "channel_id": str(interaction.channel.id),
-                    "prize": row_db["prize"],
-                    "winners_count": row_db["winners_count"],
-                    "host_id": row_db["host_id"],
-                    "ends_at": row_db["ends_at"],
-                    "status": "open",
-                    "entries": entries,
-                    "winners": json.loads(row_db.get("winners_json") or "[]"),
-                },
-            )
-
-        btn.callback = _gw_cb
+        is_scheduled = mode == "scheduled"
+        btn = discord.ui.Button(
+            label="◷ Opens later" if is_scheduled else f"✧ Enter ({entry_count})",
+            style=discord.ButtonStyle.secondary if is_scheduled else discord.ButtonStyle.success,
+            custom_id="hub_gw_enter_v2",
+            disabled=is_scheduled,
+        )
+        btn.callback = handle_giveaway_entry
         row.add_item(btn)
         children.append(row)
 
@@ -263,6 +406,19 @@ def build_card_layout(
     return view
 
 
+def build_legacy_giveaway_view(entry_count: int = 0, scheduled: bool = False) -> discord.ui.View:
+    view = discord.ui.View(timeout=None)
+    button = discord.ui.Button(
+        label="◷ Opens later" if scheduled else f"✧ Enter ({entry_count})",
+        style=discord.ButtonStyle.secondary if scheduled else discord.ButtonStyle.success,
+        custom_id="hub_gw_enter_v2",
+        disabled=scheduled,
+    )
+    button.callback = handle_giveaway_entry
+    view.add_item(button)
+    return view
+
+
 async def send_v2_or_embed(
     target: discord.abc.Messageable,
     header: str,
@@ -279,8 +435,13 @@ async def send_v2_or_embed(
             await target.send(content=content, allowed_mentions=discord.AllowedMentions(roles=True))
         return await target.send(view=layout)
     emb = discord.Embed(title=f"◈ {header}", description="\n".join(lines), color=accent_color)
-    emb.set_footer(text=footer)
-    return await target.send(content=content, embed=emb)
+    emb.set_footer(text=f"KINGONS HUB • {footer}")
+    view = None
+    if mode in ("giveaway", "scheduled"):
+        view = build_legacy_giveaway_view(entry_count, scheduled=mode == "scheduled")
+    if content:
+        await target.send(content=content, allowed_mentions=discord.AllowedMentions(roles=True))
+    return await target.send(embed=emb, view=view)
 
 
 class HubBot(commands.Bot):
@@ -289,6 +450,8 @@ class HubBot(commands.Bot):
         self.http_session: Optional[aiohttp.ClientSession] = None
         self.trade_cooldowns: Dict[int, float] = {}
         self.last_trade_hashes: Dict[int, tuple] = {}
+        self.giveaway_cooldowns: Dict[int, float] = {}
+        self.config_reported_guilds: set[int] = set()
 
     async def setup_hook(self) -> None:
         db.init_schema(force=True)
@@ -298,6 +461,8 @@ class HubBot(commands.Bot):
             self.add_view(build_card_layout("ROLE SELECTOR", ["Ready"], COLOR_SAB, "Init", mode="roles"))
             self.add_view(build_card_layout("FEATURED GIVEAWAY", ["Ready"], COLOR_GOLD, "Init", mode="giveaway"))
             self.add_view(build_card_layout("TRADE LISTING", ["Ready"], COLOR_SAB, "Init", mode="trade"))
+        else:
+            self.add_view(build_legacy_giveaway_view())
         self.maintenance_loop.start()
         await self.tree.sync()
 
@@ -331,12 +496,134 @@ class HubBot(commands.Bot):
         ch = discord.utils.get(guild.text_channels, name=CFG["channels"]["mod_logs"])
         if ch:
             await send_v2_or_embed(ch, title, [description], color, "Moderation Log")
+        else:
+            print(f"[configuration] Missing moderation log channel `{CFG['channels']['mod_logs']}` in guild {guild.id}.")
 
     @tasks.loop(seconds=30)
     async def maintenance_loop(self) -> None:
         try:
             now = int(time.time())
             db.execute("UPDATE trades SET status='expired' WHERE status='active' AND expires_at <= ?", (now,))
+            starting = db.fetch_all(
+                "SELECT * FROM giveaways WHERE status='upcoming' AND starts_at <= ?",
+                (now,),
+            )
+            for giveaway in starting:
+                channel = self.get_channel(int(giveaway["channel_id"]))
+                if not isinstance(channel, discord.TextChannel):
+                    print(f"[scheduled_giveaway] Channel {giveaway['channel_id']} is unavailable; retrying next cycle.")
+                    continue
+                try:
+                    message = await channel.fetch_message(int(giveaway["message_id"]))
+                    lines = giveaway_copy(
+                        channel.guild,
+                        giveaway["game"],
+                        int(giveaway["winners_count"]),
+                        str(giveaway["host_id"]),
+                        int(giveaway["starts_at"]),
+                        int(giveaway["ends_at"]),
+                        int(giveaway.get("booster_mult") or 1),
+                    )
+                    if _has_v2():
+                        await message.edit(
+                            view=build_card_layout(
+                                f"🎁 {giveaway['prize']}",
+                                lines,
+                                COLOR_SAB,
+                                "Live Giveaway",
+                                mode="giveaway",
+                                entry_count=0,
+                            )
+                        )
+                    else:
+                        embed = discord.Embed(
+                            title=f"🎁 {giveaway['prize']}",
+                            description="\n".join(lines),
+                            color=COLOR_SAB,
+                        )
+                        embed.set_footer(text="KINGONS HUB • Live Giveaway")
+                        await message.edit(embed=embed, view=build_legacy_giveaway_view())
+                except discord.NotFound:
+                    await self.log_mod(
+                        channel.guild,
+                        "SCHEDULED GIVEAWAY MESSAGE MISSING",
+                        f"Could not find scheduled giveaway `{giveaway['message_id']}` when it opened.",
+                        COLOR_WARN,
+                    )
+                    continue
+                except discord.HTTPException as exc:
+                    await self.log_mod(
+                        channel.guild,
+                        "SCHEDULED GIVEAWAY UPDATE FAILED",
+                        f"Could not activate giveaway `{giveaway['message_id']}`: {exc}",
+                        COLOR_WARN,
+                    )
+                    continue
+
+                db.execute(
+                    "UPDATE giveaways SET status='open', updated_at=? WHERE message_id=? AND status='upcoming'",
+                    (now, str(giveaway["message_id"])),
+                )
+                await self.sync_api(
+                    "giveaway",
+                    {
+                        "message_id": str(giveaway["message_id"]),
+                        "channel_id": str(giveaway["channel_id"]),
+                        "game": giveaway["game"],
+                        "prize": giveaway["prize"],
+                        "winners_count": giveaway["winners_count"],
+                        "host_id": giveaway["host_id"],
+                        "starts_at": giveaway["starts_at"],
+                        "ends_at": giveaway["ends_at"],
+                        "booster_mult": giveaway.get("booster_mult") or 1,
+                        "status": "open",
+                        "entries": json.loads(giveaway.get("entries_json") or "[]"),
+                        "winners": json.loads(giveaway.get("winners_json") or "[]"),
+                    },
+                )
+                await record_audit(
+                    str(bot.user.id if bot.user else "bot"),
+                    "giveaway_started",
+                    giveaway["prize"],
+                    {"message_id": str(giveaway["message_id"])},
+                )
+
+            reminder_minutes = max(0, int(CFG.get("giveaway_reminder_minutes", 60)))
+            if reminder_minutes:
+                reminders = db.fetch_all(
+                    "SELECT * FROM giveaways WHERE status='open' AND ends_at > ? AND ends_at <= ?",
+                    (now, now + reminder_minutes * 60),
+                )
+                for giveaway in reminders:
+                    reminder_key = f"giveaway_reminder:{giveaway['message_id']}"
+                    if db.fetch_one("SELECT v FROM meta WHERE k=?", (reminder_key,)):
+                        continue
+                    channel = self.get_channel(int(giveaway["channel_id"]))
+                    if not isinstance(channel, discord.TextChannel):
+                        continue
+                    try:
+                        await send_v2_or_embed(
+                            channel,
+                            f"⏳ Ending soon · {giveaway['prize']}",
+                            [
+                                f"🎮 **Game** — {giveaway['game']}",
+                                f"🗓 **Closes** — <t:{giveaway['ends_at']}:R>",
+                                f"🎟 **Entries** — {len(json.loads(giveaway.get('entries_json') or '[]'))}",
+                                "The giveaway is still open — use the entry button on its original post.",
+                            ],
+                            COLOR_GOLD,
+                            "Giveaway Reminder",
+                        )
+                    except discord.HTTPException as exc:
+                        print(f"[giveaway_reminder] Could not notify channel {channel.id}: {exc}")
+                        continue
+                    db.execute("INSERT INTO meta (k, v) VALUES (?, ?)", (reminder_key, str(now)))
+                    await record_audit(
+                        str(bot.user.id if bot.user else "bot"),
+                        "giveaway_reminder",
+                        giveaway["prize"],
+                        {"message_id": str(giveaway["message_id"])},
+                    )
             due = db.fetch_all("SELECT * FROM giveaways WHERE status='open' AND ends_at <= ?", (now,))
             for g in due:
                 await finalize_giveaway(self, g, reroll_only=False)
@@ -350,6 +637,155 @@ class HubBot(commands.Bot):
 
 
 bot = HubBot()
+bot.remove_command("help")
+
+
+async def record_audit(actor_id: str, action: str, target: str, metadata: Optional[dict] = None) -> None:
+    event = {
+        "actor_id": str(actor_id),
+        "action": action,
+        "target": target,
+        "meta": metadata or {},
+    }
+    if API_URL and BOT_SYNC_SECRET and "127.0.0.1" not in API_URL and "localhost" not in API_URL:
+        await bot.sync_api("audit", event)
+        return
+    db.execute(
+        "INSERT INTO audit_logs (actor_id, action, target, meta_json, created_at) VALUES (?,?,?,?,?)",
+        (event["actor_id"], action, target, json.dumps(event["meta"]), int(time.time())),
+    )
+
+
+def giveaway_game_for_channel(channel: discord.abc.GuildChannel) -> str:
+    if channel.name == CFG["channels"].get("sab_trading"):
+        return "SAB"
+    if channel.name == CFG["channels"].get("mm2_trading"):
+        return "MM2"
+    return "MIXED"
+
+
+def giveaway_cooldown_remaining(guild_id: int) -> int:
+    cooldown = max(0, int(CFG.get("giveaway_create_cooldown_seconds", 60)))
+    if not cooldown:
+        return 0
+    now = time.monotonic()
+    previous = bot.giveaway_cooldowns.get(guild_id, 0)
+    remaining = cooldown - (now - previous)
+    if remaining > 0:
+        return max(1, int(remaining))
+    bot.giveaway_cooldowns[guild_id] = now
+    return 0
+
+
+def missing_giveaway_role(guild: discord.Guild) -> Optional[str]:
+    role_name = str(CFG.get("giveaway_required_role", "")).strip()
+    if role_name and not discord.utils.get(guild.roles, name=role_name):
+        return role_name
+    return None
+
+
+async def publish_giveaway(
+    channel: discord.abc.Messageable,
+    guild: discord.Guild,
+    host: discord.Member,
+    duration_seconds: int,
+    winners_count: int,
+    prize: str,
+    game: str,
+    start_delay: int = 0,
+) -> discord.Message:
+    now = int(time.time())
+    starts_at = now + start_delay
+    ends_at = starts_at + duration_seconds
+    scheduled = start_delay > 0
+    booster_mult = giveaway_booster_multiplier(guild)
+    gw_ping = discord.utils.get(guild.roles, name=CFG["roles"]["gw_ping"])
+    msg = await send_v2_or_embed(
+        channel,
+        f"🎁 {prize}",
+        giveaway_copy(
+            guild,
+            game,
+            winners_count,
+            str(host.id),
+            starts_at,
+            ends_at,
+            booster_mult,
+            scheduled=scheduled,
+        ),
+        COLOR_GOLD if scheduled else COLOR_SAB,
+        "Scheduled Giveaway" if scheduled else "Live Giveaway",
+        content=gw_ping.mention if gw_ping else None,
+        mode="scheduled" if scheduled else "giveaway",
+        entry_count=0,
+    )
+    status = "upcoming" if scheduled else "open"
+    db.execute(
+        """
+        INSERT INTO giveaways (
+            message_id, channel_id, game, prize, winners_count, host_id,
+            starts_at, ends_at, status, booster_mult, entries_json, winners_json, updated_at
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+        """,
+        (
+            str(msg.id),
+            str(channel.id),
+            game,
+            prize,
+            winners_count,
+            str(host.id),
+            starts_at,
+            ends_at,
+            status,
+            booster_mult,
+            "[]",
+            "[]",
+            now,
+        ),
+    )
+    await bot.sync_api(
+        "giveaway",
+        {
+            "message_id": str(msg.id),
+            "channel_id": str(channel.id),
+            "game": game,
+            "prize": prize,
+            "winners_count": winners_count,
+            "host_id": str(host.id),
+            "starts_at": starts_at,
+            "ends_at": ends_at,
+            "booster_mult": booster_mult,
+            "status": status,
+            "entries": [],
+            "winners": [],
+        },
+    )
+    await record_audit(
+        str(host.id),
+        "giveaway_scheduled" if scheduled else "giveaway_created",
+        prize,
+        {"message_id": str(msg.id), "game": game, "starts_at": starts_at, "ends_at": ends_at},
+    )
+    return msg
+
+
+async def confirm_giveaway_privately(
+    host: discord.Member,
+    guild: discord.Guild,
+    message: discord.Message,
+    scheduled: bool,
+    starts_at: int,
+) -> None:
+    timing = f"Starts <t:{starts_at}:R>." if scheduled else "Entries are open now."
+    try:
+        await host.send(f"✓ Your giveaway was posted. {timing}\n{message.jump_url}")
+    except discord.Forbidden:
+        await bot.log_mod(
+            guild,
+            "GIVEAWAY CONFIRMATION DM BLOCKED",
+            f"Could not DM the host of giveaway `{message.id}`. Their privacy settings may block server DMs.",
+            COLOR_WARN,
+        )
 
 
 def parse_duration(s: str) -> int:
@@ -380,7 +816,12 @@ def weighted_draw(guild: Optional[discord.Guild], user_ids: List[str], count: in
     return winners
 
 
-async def finalize_giveaway(client: HubBot, g: dict, reroll_only: bool = False) -> None:
+async def finalize_giveaway(
+    client: HubBot,
+    g: dict,
+    reroll_only: bool = False,
+    actor_id: Optional[str] = None,
+) -> None:
     entries: List[str] = json.loads(g.get("entries_json") or "[]")
     count = int(g["winners_count"])
     channel = client.get_channel(int(g["channel_id"]))
@@ -401,41 +842,108 @@ async def finalize_giveaway(client: HubBot, g: dict, reroll_only: bool = False) 
         (status, json.dumps(winners), int(time.time()), g["message_id"]),
     )
 
+    original_message: Optional[discord.Message] = None
     if isinstance(channel, discord.TextChannel):
         try:
-            msg = await channel.fetch_message(int(g["message_id"]))
-            if winners:
-                mentions = ", ".join(f"<@{w}>" for w in winners)
-                ended = build_card_layout(
-                    "GIVEAWAY CONCLUDED",
-                    [
-                        f"✧ **Prize** — `{g['prize']}`",
-                        f"★ **Winners** — {mentions}",
-                        f"◈ **Entries** — `{len(entries)}`  •  **Host** — <@{g['host_id']}>",
-                    ],
-                    accent_color=COLOR_OK,
-                    footer="Rerolled" if reroll_only else "Completed",
+            original_message = await channel.fetch_message(int(g["message_id"]))
+        except discord.NotFound:
+            await client.log_mod(
+                channel.guild,
+                "GIVEAWAY MESSAGE MISSING",
+                f"Could not find giveaway `{g['message_id']}` to post its result.",
+                COLOR_WARN,
+            )
+        except discord.Forbidden:
+            await client.log_mod(
+                channel.guild,
+                "GIVEAWAY MESSAGE ACCESS DENIED",
+                f"The bot cannot read giveaway `{g['message_id']}` to post its result.",
+                COLOR_WARN,
+            )
+        except discord.HTTPException as exc:
+            await client.log_mod(
+                channel.guild,
+                "GIVEAWAY MESSAGE FETCH FAILED",
+                f"Could not fetch giveaway `{g['message_id']}`: {exc}",
+                COLOR_WARN,
+            )
+
+        if original_message:
+            mentions = ", ".join(f"<@{winner}>" for winner in winners)
+            result_lines = [
+                f"🎮 **Game** — {g.get('game', 'MIXED')}",
+                f"🏆 **Winners** — {mentions}" if winners else "🏆 **Winners** — No valid entries",
+                f"🎟 **Entries** — {len(entries)}",
+                f"👑 **Host** — <@{g['host_id']}>",
+                "🔒 Never share your password or login codes to claim a prize.",
+            ]
+            footer = "Reroll result" if reroll_only else "Official result"
+            if _has_v2():
+                result_view = build_card_layout(
+                    f"🎁 {g['prize']}",
+                    result_lines,
+                    accent_color=COLOR_GOLD if winners else COLOR_MUTED,
+                    footer=footer,
                 )
-                await msg.edit(view=ended)
-                prefix = "⇄ **Rerolled**" if reroll_only else "★ **Winners**"
-                await channel.send(f"{prefix} for **{g['prize']}** → {mentions}")
+                try:
+                    await original_message.edit(view=result_view)
+                except discord.HTTPException as exc:
+                    await client.log_mod(
+                        channel.guild,
+                        "GIVEAWAY RESULT UPDATE FAILED",
+                        f"Could not update giveaway `{g['message_id']}`: {exc}",
+                        COLOR_WARN,
+                    )
             else:
-                empty = build_card_layout(
-                    "GIVEAWAY CLOSED",
-                    [f"✧ **Prize** — `{g['prize']}`", "× **Result** — No valid entries."],
-                    accent_color=COLOR_MUTED,
-                    footer="Empty Pool",
+                result_embed = discord.Embed(
+                    title=f"🎁 {g['prize']}",
+                    description="\n".join(result_lines),
+                    color=COLOR_GOLD if winners else COLOR_MUTED,
                 )
-                await msg.edit(view=empty)
-        except Exception:
-            pass
+                result_embed.set_footer(text=f"KINGONS HUB • {footer}")
+                try:
+                    await original_message.edit(embed=result_embed, view=None)
+                except discord.HTTPException as exc:
+                    await client.log_mod(
+                        channel.guild,
+                        "GIVEAWAY RESULT UPDATE FAILED",
+                        f"Could not update giveaway `{g['message_id']}`: {exc}",
+                        COLOR_WARN,
+                    )
+
+            if winners:
+                try:
+                    await channel.send(
+                        f"🎉 **{g['prize']}** — congratulations {mentions}!",
+                        reference=original_message,
+                        allowed_mentions=discord.AllowedMentions(users=True, roles=False, everyone=False),
+                    )
+                except discord.HTTPException as exc:
+                    await client.log_mod(
+                        channel.guild,
+                        "GIVEAWAY WINNER ANNOUNCEMENT FAILED",
+                        f"Could not announce winners for `{g['message_id']}`: {exc}",
+                        COLOR_WARN,
+                    )
 
     for w in winners:
         try:
             user = await client.fetch_user(int(w))
-            await user.send(f"★ You won **{g['prize']}**! Contact <@{g['host_id']}> to claim.")
-        except Exception:
-            pass
+            await user.send(
+                f"🎉 You won **{g['prize']}** in the Kingons giveaway! "
+                f"Contact <@{g['host_id']}> to claim. Never share your password or login codes."
+            )
+        except discord.Forbidden:
+            print(f"[giveaway_result] Winner {w} has DMs disabled.")
+        except discord.HTTPException as exc:
+            print(f"[giveaway_result] Could not DM winner {w}: {exc}")
+
+    await record_audit(
+        actor_id or str(client.user.id if client.user else "bot"),
+        "giveaway_rerolled" if reroll_only else "giveaway_ended",
+        g["prize"],
+        {"message_id": str(g["message_id"]), "entries": len(entries), "winners": winners},
+    )
 
     await client.sync_api(
         "giveaway",
@@ -445,7 +953,10 @@ async def finalize_giveaway(client: HubBot, g: dict, reroll_only: bool = False) 
             "prize": g["prize"],
             "winners_count": count,
             "host_id": g["host_id"],
+            "starts_at": g.get("starts_at", 0),
             "ends_at": g["ends_at"],
+            "game": g.get("game", "MIXED"),
+            "booster_mult": g.get("booster_mult", 1),
             "status": status,
             "entries": entries,
             "winners": winners,
@@ -456,18 +967,60 @@ async def finalize_giveaway(client: HubBot, g: dict, reroll_only: bool = False) 
 @bot.event
 async def on_ready():
     print(f"Online: {bot.user} ({bot.user.id}) | V2={_has_v2()} | Postgres={db.IS_POSTGRES} | Sync={bool(API_URL and BOT_SYNC_SECRET)}")
+    channel_keys = ("welcome", "mod_logs", "sab_trading", "mm2_trading", "giveaways")
+    role_keys = ("verified", "sab", "mm2", "gw_ping")
+    for guild in bot.guilds:
+        if guild.id in bot.config_reported_guilds:
+            continue
+        missing_channels = [
+            CFG["channels"][key]
+            for key in channel_keys
+            if CFG["channels"].get(key)
+            and not discord.utils.get(guild.text_channels, name=CFG["channels"][key])
+        ]
+        missing_roles = [
+            CFG["roles"][key]
+            for key in role_keys
+            if CFG["roles"].get(key) and not discord.utils.get(guild.roles, name=CFG["roles"][key])
+        ]
+        if missing_channels or missing_roles:
+            details = []
+            if missing_channels:
+                details.append("Missing channels: " + ", ".join(f"`{name}`" for name in missing_channels))
+            if missing_roles:
+                details.append("Missing roles: " + ", ".join(f"`{name}`" for name in missing_roles))
+            await bot.log_mod(guild, "KINGONS SETUP NEEDS ATTENTION", "\n".join(details), COLOR_WARN)
+        bot.config_reported_guilds.add(guild.id)
 
 
 @bot.event
 async def on_member_join(member: discord.Member):
     ch = discord.utils.get(member.guild.text_channels, name=CFG["channels"]["welcome"])
     if ch:
+        sab_channel = discord.utils.get(member.guild.text_channels, name=CFG["channels"]["sab_trading"])
+        mm2_channel = discord.utils.get(member.guild.text_channels, name=CFG["channels"]["mm2_trading"])
+        giveaway_channel = discord.utils.get(
+            member.guild.text_channels,
+            name=CFG["channels"].get("giveaways", ""),
+        )
+        trading_channels = [channel.mention for channel in (sab_channel, mm2_channel) if channel]
+        welcome_lines = [
+            f"◈ {member.mention} joined **{member.guild.name}**",
+            "⇄ Trading is direct: head to the right channel and message the other member.",
+        ]
+        if trading_channels:
+            welcome_lines.append("※ Trading channels — " + "  •  ".join(trading_channels))
+        if giveaway_channel:
+            welcome_lines.append(f"✧ Giveaways — {giveaway_channel.mention}")
+        else:
+            welcome_lines.append("✧ Keep an eye on the server for the next giveaway.")
+        welcome_lines.append(f"✧ **Roster** — `{member.guild.member_count}`")
         await send_v2_or_embed(
             ch,
-            "MEMBER ARRIVED",
-            [f"◈ {member.mention} joined", f"✧ **Roster** — `{member.guild.member_count}`"],
+            "WELCOME TO KINGONS",
+            welcome_lines,
             COLOR_SAB,
-            "Welcome",
+            "Giveaways · Trading · Community",
         )
     watch = db.fetch_one("SELECT reason FROM watchlist WHERE user_id=?", (str(member.id),))
     if watch:
@@ -491,15 +1044,60 @@ async def on_message(message: discord.Message):
     await bot.process_commands(message)
 
 
+@bot.event
+async def on_command_error(ctx: commands.Context, error: commands.CommandError):
+    if isinstance(error, commands.CommandNotFound):
+        return
+    if isinstance(error, commands.MissingPermissions):
+        await ctx.reply("You need the required staff permission to use that command.")
+        return
+    if isinstance(error, commands.MissingRequiredArgument):
+        await ctx.reply(f"Missing `{error.param.name}`. Use `!help` for command formats.")
+        return
+    if isinstance(error, commands.BadArgument):
+        await ctx.reply("That command argument doesn't look right. Use `!help` for examples.")
+        return
+    if isinstance(error, commands.CommandError):
+        print(f"[command_error] {ctx.command}: {error}")
+        await ctx.reply("The command couldn't be completed. Staff can review the bot logs.")
+
+
+@bot.command(name="help")
+async def help_command(ctx):
+    help_lines = [
+        "**Giveaways** — staff use `!giveaway 1h 2x Prize` or `/giveaway`.",
+        "**Schedule** — staff use `!schedule 2h 1d 2x Prize` or `/schedule_giveaway`.",
+        "**Entry** — click the giveaway button; click again to withdraw.",
+        "**Trading** — use the SAB/MM2 channels and message members directly.",
+        "**Roles** — use the role panel to opt in or out of giveaway pings.",
+        "**Safety** — never share passwords or login codes to claim prizes.",
+    ]
+    try:
+        await send_v2_or_embed(ctx.author, "KINGONS QUICK GUIDE", help_lines, COLOR_SAB, "Giveaways · Trading")
+        await ctx.reply("I sent the Kingons guide to your DMs.", delete_after=8)
+    except discord.Forbidden:
+        await ctx.reply("I couldn't DM you. Check your server privacy settings and try `!help` again.")
+
+
 @bot.command()
 @commands.has_permissions(administrator=True)
 async def post_verify(ctx):
+    role = discord.utils.get(ctx.guild.roles, name=CFG["roles"]["verified"])
+    if not role:
+        await ctx.reply(
+            f"Create the `{CFG['roles']['verified']}` role and give the bot permission to assign it, then retry."
+        )
+        return
     await send_v2_or_embed(
         ctx.channel,
-        "VERIFICATION GATE",
-        ["Click **✓ Verify Access** to unlock trading & giveaways.", "◈ Direct trading only *(no MM / no value checks)*."],
-        COLOR_OK,
-        "Components V2",
+        "WELCOME TO KINGONS",
+        [
+            f"Verification gives you the **{role.name}** role so you can access trading and giveaways.",
+            "Click **Verify Access** once. You'll receive a private confirmation when you're ready.",
+            "🔒 Verification never asks for your password, login code, or account details.",
+        ],
+        COLOR_SAB,
+        "Safe · Simple · One click",
         mode="verify",
     )
     await ctx.message.delete()
@@ -510,8 +1108,13 @@ async def post_verify(ctx):
 async def post_roles(ctx):
     await send_v2_or_embed(
         ctx.channel,
-        "ROLE SELECTOR",
-        ["※ **SAB Trader**", "† **MM2 Trader**", "◈ **Giveaway Ping**"],
+        "CHOOSE YOUR COMMUNITY ROLES",
+        [
+            f"※ **{CFG['roles']['sab']}** — opt in to SAB community updates.",
+            f"† **{CFG['roles']['mm2']}** — opt in to MM2 community updates.",
+            f"◈ **{CFG['roles']['gw_ping']}** — opt in to giveaway announcements.",
+            "Click a role again any time to remove it.",
+        ],
         COLOR_SAB,
         "Components V2",
         mode="roles",
@@ -526,9 +1129,9 @@ async def post_rules(ctx):
         ctx.channel,
         "HUB CHARTER",
         [
-            "1. **Trading & Giveaways only** — no middleman or value checks.",
-            "2. **Zero phishing/scams** — auto-timeout on blocked links.",
-            "3. **Use `/trade`** and log proofs with `/vouch`.",
+            "1. **Trading & Giveaways only** — use the right game channel and message members directly.",
+            "2. **Join giveaways in Discord** — follow each event's rules and use its entry button.",
+            "3. **Keep it safe** — never share passwords or login codes, even to claim a prize. Report suspicious links to staff.",
         ],
         COLOR_GOLD,
         "Components V2",
@@ -541,50 +1144,90 @@ async def post_rules(ctx):
 async def giveaway(ctx, duration: str, winners_spec: str, *, prize: str):
     sec = parse_duration(duration)
     m = re.fullmatch(r"(\d+)x", winners_spec.strip().lower())
-    if sec <= 0 or not m:
+    if sec <= 0 or sec > 365 * 86400 or not m or not prize.strip() or len(prize) > 160:
         await ctx.send("× Usage: `!giveaway 1h 2x Prize Name`", delete_after=8)
         return
     winners_count = int(m.group(1))
-    ends_at = int(time.time()) + sec
-    gw_ping = discord.utils.get(ctx.guild.roles, name=CFG["roles"]["gw_ping"])
+    if not 1 <= winners_count <= 25:
+        await ctx.send("× Winner count must be between 1 and 25.", delete_after=8)
+        return
+    missing_role = missing_giveaway_role(ctx.guild)
+    if missing_role:
+        await bot.log_mod(ctx.guild, "GIVEAWAY ROLE MISSING", f"Create configured role `{missing_role}` before starting giveaways.", COLOR_WARN)
+        await ctx.send("× Giveaway requirements are misconfigured. Staff have been notified.", delete_after=8)
+        return
+    remaining = giveaway_cooldown_remaining(ctx.guild.id)
+    if remaining:
+        await ctx.send(f"◈ Please wait {remaining}s before announcing another giveaway.", delete_after=8)
+        return
 
-    msg = await send_v2_or_embed(
+    msg = await publish_giveaway(
         ctx.channel,
-        "FEATURED GIVEAWAY",
-        [
-            f"✧ **Prize** — `{prize}`",
-            f"★ **Winners** — `{winners_count}x`  •  **Host** — {ctx.author.mention}",
-            f"◈ **Ends** — <t:{ends_at}:R>  •  **Boosters** — `2×` weight",
-        ],
-        COLOR_GOLD,
-        "Live Raffle • Components V2",
-        content=gw_ping.mention if gw_ping else None,
-        mode="giveaway",
-        entry_count=0,
+        ctx.guild,
+        ctx.author,
+        sec,
+        winners_count,
+        prize.strip(),
+        giveaway_game_for_channel(ctx.channel),
     )
-    await ctx.message.delete()
+    try:
+        await ctx.message.delete()
+    except discord.Forbidden:
+        await bot.log_mod(ctx.guild, "GIVEAWAY COMMAND CLEANUP FAILED", "The bot needs Manage Messages to remove giveaway commands.", COLOR_WARN)
+    await confirm_giveaway_privately(ctx.author, ctx.guild, msg, scheduled=False, starts_at=int(time.time()))
 
-    now = int(time.time())
-    db.execute(
-        """
-        INSERT INTO giveaways (message_id, channel_id, game, prize, winners_count, host_id, ends_at, status, booster_mult, entries_json, winners_json, updated_at)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
-        """,
-        (str(msg.id), str(ctx.channel.id), "MIXED", prize, winners_count, str(ctx.author.id), ends_at, "open", 2, "[]", "[]", now),
+
+@bot.command()
+@commands.has_permissions(manage_messages=True)
+async def schedule(ctx, start_after: str, duration: str, winners_spec: str, *, prize: str):
+    start_delay = parse_duration(start_after)
+    duration_seconds = parse_duration(duration)
+    match = re.fullmatch(r"(\d+)x", winners_spec.strip().lower())
+    if (
+        start_delay <= 0
+        or start_delay > 90 * 86400
+        or duration_seconds <= 0
+        or duration_seconds > 365 * 86400
+        or not match
+        or not prize.strip()
+        or len(prize) > 160
+    ):
+        await ctx.send("× Usage: `!schedule 2h 1d 2x Prize Name` (start delay, run time, winners, prize).", delete_after=10)
+        return
+    winners_count = int(match.group(1))
+    if not 1 <= winners_count <= 25:
+        await ctx.send("× Winner count must be between 1 and 25.", delete_after=8)
+        return
+    missing_role = missing_giveaway_role(ctx.guild)
+    if missing_role:
+        await bot.log_mod(ctx.guild, "GIVEAWAY ROLE MISSING", f"Create configured role `{missing_role}` before scheduling giveaways.", COLOR_WARN)
+        await ctx.send("× Giveaway requirements are misconfigured. Staff have been notified.", delete_after=8)
+        return
+    remaining = giveaway_cooldown_remaining(ctx.guild.id)
+    if remaining:
+        await ctx.send(f"◈ Please wait {remaining}s before scheduling another giveaway.", delete_after=8)
+        return
+
+    msg = await publish_giveaway(
+        ctx.channel,
+        ctx.guild,
+        ctx.author,
+        duration_seconds,
+        winners_count,
+        prize.strip(),
+        giveaway_game_for_channel(ctx.channel),
+        start_delay=start_delay,
     )
-    await bot.sync_api(
-        "giveaway",
-        {
-            "message_id": str(msg.id),
-            "channel_id": str(ctx.channel.id),
-            "prize": prize,
-            "winners_count": winners_count,
-            "host_id": str(ctx.author.id),
-            "ends_at": ends_at,
-            "status": "open",
-            "entries": [],
-            "winners": [],
-        },
+    try:
+        await ctx.message.delete()
+    except discord.Forbidden:
+        await bot.log_mod(ctx.guild, "GIVEAWAY COMMAND CLEANUP FAILED", "The bot needs Manage Messages to remove giveaway commands.", COLOR_WARN)
+    await confirm_giveaway_privately(
+        ctx.author,
+        ctx.guild,
+        msg,
+        scheduled=True,
+        starts_at=int(time.time()) + start_delay,
     )
 
 
@@ -595,7 +1238,10 @@ async def reroll(ctx, message_id: str):
     if not row:
         await ctx.send("× Giveaway not found.")
         return
-    await finalize_giveaway(bot, row, reroll_only=True)
+    if row["status"] == "open" or row["status"] == "upcoming":
+        await ctx.send("× End the giveaway before rerolling its result.")
+        return
+    await finalize_giveaway(bot, row, reroll_only=True, actor_id=str(ctx.author.id))
 
 
 @bot.command()
@@ -605,7 +1251,123 @@ async def end(ctx, message_id: str):
     if not row:
         await ctx.send("× Giveaway not found.")
         return
-    await finalize_giveaway(bot, row, reroll_only=False)
+    await finalize_giveaway(bot, row, reroll_only=False, actor_id=str(ctx.author.id))
+
+
+async def slash_publish_giveaway(
+    interaction: discord.Interaction,
+    prize: str,
+    duration: str,
+    winners_count: int,
+    game: str,
+    start_after: str = "",
+) -> None:
+    guild = interaction.guild
+    if not guild or not isinstance(interaction.user, discord.Member):
+        await interaction.response.send_message("Giveaways can only be created inside a server.", ephemeral=True)
+        return
+    if not interaction.user.guild_permissions.manage_messages:
+        await interaction.response.send_message("You need Manage Messages permission to create giveaways.", ephemeral=True)
+        return
+    if not prize.strip() or len(prize) > 160 or not 1 <= winners_count <= 25:
+        await interaction.response.send_message("Enter a prize (up to 160 characters) and 1–25 winners.", ephemeral=True)
+        return
+    game = game.upper().strip()
+    if game not in ("SAB", "MM2", "MIXED"):
+        await interaction.response.send_message("Game must be SAB, MM2, or MIXED.", ephemeral=True)
+        return
+
+    duration_seconds = parse_duration(duration)
+    start_delay = parse_duration(start_after) if start_after else 0
+    if duration_seconds <= 0 or duration_seconds > 365 * 86400:
+        await interaction.response.send_message("Run time must be between 1 second and 365 days (examples: `1h`, `2d`).", ephemeral=True)
+        return
+    if start_after and (start_delay <= 0 or start_delay > 90 * 86400):
+        await interaction.response.send_message("Start delay must be between 1 second and 90 days (examples: `30m`, `2h`).", ephemeral=True)
+        return
+    missing_role = missing_giveaway_role(guild)
+    if missing_role:
+        await bot.log_mod(guild, "GIVEAWAY ROLE MISSING", f"Create configured role `{missing_role}` before starting giveaways.", COLOR_WARN)
+        await interaction.response.send_message("Giveaway requirements are misconfigured. Staff have been notified.", ephemeral=True)
+        return
+    remaining = giveaway_cooldown_remaining(guild.id)
+    if remaining:
+        await interaction.response.send_message(f"Please wait {remaining}s before creating another giveaway.", ephemeral=True)
+        return
+
+    await interaction.response.defer(ephemeral=True)
+    try:
+        message = await publish_giveaway(
+            interaction.channel,
+            guild,
+            interaction.user,
+            duration_seconds,
+            winners_count,
+            prize.strip(),
+            game,
+            start_delay=start_delay,
+        )
+    except discord.HTTPException as exc:
+        await bot.log_mod(guild, "GIVEAWAY POST FAILED", f"Could not post giveaway `{prize.strip()}`: {exc}", COLOR_WARN)
+        await interaction.followup.send("Discord couldn't post the giveaway. Staff can check the bot logs.", ephemeral=True)
+        return
+
+    await interaction.followup.send(
+        f"Giveaway {'scheduled' if start_delay else 'created'} in {interaction.channel.mention}.\n{message.jump_url}",
+        ephemeral=True,
+    )
+
+
+@bot.tree.command(name="help", description="Show the Kingons giveaway and trading guide")
+async def slash_help(interaction: discord.Interaction):
+    embed = discord.Embed(
+        title="KINGONS QUICK GUIDE",
+        description=(
+            "**Giveaways** — click the entry button; click again to withdraw.\n"
+            "**Trading** — use the SAB/MM2 channels and message members directly.\n"
+            "**Roles** — opt in or out of giveaway pings through the role panel.\n"
+            "**Safety** — never share passwords or login codes to claim prizes."
+        ),
+        color=COLOR_SAB,
+    )
+    embed.set_footer(text="KINGONS HUB • Giveaways · Trading")
+    await interaction.response.send_message(embed=embed, ephemeral=True)
+
+
+@bot.tree.command(name="giveaway", description="Create an immediate giveaway")
+@discord.app_commands.describe(
+    prize="The prize name shown at the top of the giveaway",
+    duration="How long entries stay open (for example 1h or 2d)",
+    winners_count="Number of winners (1–25)",
+    game="Which game the prize is for",
+)
+async def slash_giveaway(
+    interaction: discord.Interaction,
+    prize: str,
+    duration: str,
+    winners_count: int,
+    game: str = "MIXED",
+):
+    await slash_publish_giveaway(interaction, prize, duration, winners_count, game)
+
+
+@bot.tree.command(name="schedule_giveaway", description="Schedule a giveaway to open later")
+@discord.app_commands.describe(
+    prize="The prize name shown at the top of the giveaway",
+    start_after="Delay before entries open (for example 30m or 2h)",
+    duration="How long entries stay open (for example 1h or 2d)",
+    winners_count="Number of winners (1–25)",
+    game="Which game the prize is for",
+)
+async def slash_schedule_giveaway(
+    interaction: discord.Interaction,
+    prize: str,
+    start_after: str,
+    duration: str,
+    winners_count: int,
+    game: str = "MIXED",
+):
+    await slash_publish_giveaway(interaction, prize, duration, winners_count, game, start_after=start_after)
 
 
 @bot.command()
