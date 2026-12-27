@@ -1,39 +1,19 @@
-databases:
-  - name: sab-mm2-db
-    plan: free
-
 services:
   - type: web
-    name: sab-mm2-hub-api
-    runtime: python
-    plan: free
-    buildCommand: pip install -r requirements.txt
-    startCommand: uvicorn api:app --host 0.0.0.0 --port $PORT
-    envVars:
-      - key: BOT_SYNC_SECRET
-        generateValue: true
-      - key: DATABASE_URL
-        fromDatabase:
-          name: sab-mm2-db
-          property: connectionString
-
-  - type: worker
-    name: sab-mm2-hub-bot
+    name: kingons-sab-mm2-hub
     runtime: python
     plan: starter
     buildCommand: pip install -r requirements.txt
-    startCommand: python bot.py
+    startCommand: uvicorn api:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /healthz
     envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.7
+      - key: EMBED_BOT_IN_API
+        value: "1"
       - key: DISCORD_TOKEN
         sync: false
       - key: BOT_SYNC_SECRET
-        fromService:
-          name: sab-mm2-hub-api
-          type: web
-          envVarKey: BOT_SYNC_SECRET
-      - key: API_SYNC_URL
-        value: https://sab-mm2-hub-api.onrender.com/api/sync
+        sync: false
       - key: DATABASE_URL
-        fromDatabase:
-          name: sab-mm2-db
-          property: connectionString
+        sync: false
