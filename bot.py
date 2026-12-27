@@ -60,7 +60,6 @@ def build_card_layout(
     custom_prefix: str = "hub",
     mode: str = "none",
     entry_count: int = 0,
-    trade_msg_id: Optional[str] = None,
 ) -> "discord.ui.LayoutView":
     view = discord.ui.LayoutView(timeout=None)
     children: List[discord.ui.Item] = [
@@ -131,7 +130,7 @@ def build_card_layout(
                 await interaction.response.send_message(f"× Account must be at least **{min_days}d** old.", ephemeral=True)
                 return
 
-            if row_db["required_role"]:
+            if row_db["required_role"] if "required_role" in row_db and row_db["required_role"] else False:
                 req = discord.utils.get(interaction.guild.roles, name=row_db["required_role"])
                 if req and req not in interaction.user.roles:
                     await interaction.response.send_message(f"× Requires **{row_db['required_role']}**.", ephemeral=True)
@@ -143,7 +142,7 @@ def build_card_layout(
                 entries.remove(uid)
                 status_msg = "− Entry withdrawn."
             else:
-                if row_db["entry_cap"] and len(entries) >= int(row_db["entry_cap"]):
+                if row_db.get("entry_cap") and len(entries) >= int(row_db["entry_cap"]):
                     await interaction.response.send_message("× Entry cap reached.", ephemeral=True)
                     return
                 entries.append(uid)
@@ -783,7 +782,7 @@ async def slash_report(interaction: discord.Interaction, user: discord.Member, r
     await bot.sync_api("report", {"reporter_id": str(interaction.user.id), "target_id": str(user.id), "reason": reason, "proof_url": proof_url})
 
 
-if not TOKEN:
-    raise RuntimeError("DISCORD_TOKEN is missing.")
-
-bot.run(TOKEN)
+if __name__ == "__main__":
+    if not TOKEN:
+        raise RuntimeError("DISCORD_TOKEN is missing.")
+    bot.run(TOKEN)
